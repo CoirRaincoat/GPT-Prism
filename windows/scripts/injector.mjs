@@ -52,6 +52,8 @@ const SKIN_VERSION = "1.10.2";
 // literal `const SKIN_VERSION = "...";` line, so the export stays a separate
 // statement rather than an inline `export const`.
 export { SKIN_VERSION };
+// Windows Native Glass shares the built-in selector and loopback contracts.
+export { browserIdFromVersion, validatedDebuggerUrl, selectorFor };
 // --- Remote compat profile (dreamskin-compat-profile/1) ----------------------
 // Mirror of the macOS wiring: the signed profile fetch runs asynchronously and
 // never blocks skinning; until it lands — and whenever it fails closed — the

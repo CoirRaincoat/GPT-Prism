@@ -1317,11 +1317,46 @@ function Test-DreamSkinCdpPageTarget {
   }
 }
 
+function Read-DreamSkinCdpResponse {
+  param([int]$Port, [ValidateSet('list','version')][string]$Resource)
+  Assert-DreamSkinPort $Port
+  $limit = if ($Resource -eq 'list') { 1048576 } else { 16384 }
+  $request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$Port/json/$Resource")
+  $request.Proxy = $null
+  $request.AllowAutoRedirect = $false
+  $request.Timeout = 2000
+  $request.ReadWriteTimeout = 2000
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $response = $request.GetResponse()
+  try {
+    if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -gt $limit) { throw 'Invalid CDP response.' }
+    $stream = $response.GetResponseStream()
+    $bytes = [byte[]]::new($limit + 1)
+    $length = 0
+    do {
+      $count = $stream.Read($bytes, $length, $bytes.Length - $length)
+      $length += $count
+      if ($length -gt $limit -or $timer.ElapsedMilliseconds -gt 3000) { throw 'CDP response exceeded limits.' }
+    } while ($count)
+    if ($response.ContentLength -ge 0 -and $response.ContentLength -ne $length) { throw 'Truncated CDP response.' }
+    $raw = [Text.UTF8Encoding]::new($false, $true).GetString($bytes, 0, $length).Trim()
+    if ($Resource -eq 'list') {
+      if (!$raw.StartsWith('[') -or !$raw.EndsWith(']')) { throw 'Expected a target list.' }
+    } elseif (!$raw.StartsWith('{') -or !$raw.EndsWith('}')) { throw 'Expected a browser record.' }
+    # PowerShell 7 ConvertFrom-Json can accept truncated objects.
+    if ('System.Text.Json.JsonDocument' -as [type]) {
+      $document = [System.Text.Json.JsonDocument]::Parse($raw)
+      $document.Dispose()
+    }
+    return $raw
+  } finally { $response.Dispose() }
+}
+
 function Get-DreamSkinCdpTargets {
   param([int]$Port)
   try {
-    $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 2 `
-      -MaximumRedirection 0 -ErrorAction Stop
+    $raw = Read-DreamSkinCdpResponse $Port list
+    $targets = $raw | ConvertFrom-Json -ErrorAction Stop
     return @($targets | Where-Object { Test-DreamSkinCdpPageTarget -Target $_ -Port $Port })
   } catch {
     return @()
@@ -1336,8 +1371,8 @@ function Test-DreamSkinBrowserId {
 function Get-DreamSkinCdpBrowserIdentity {
   param([int]$Port)
   try {
-    $version = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -TimeoutSec 2 `
-      -MaximumRedirection 0 -ErrorAction Stop
+    $raw = Read-DreamSkinCdpResponse $Port version
+    $version = $raw | ConvertFrom-Json -ErrorAction Stop
     $webSocketUrl = "$($version.webSocketDebuggerUrl)"
     if (-not (Test-DreamSkinWebSocketUrl -Value $webSocketUrl -Port $Port)) { return $null }
     $uri = [Uri]$webSocketUrl

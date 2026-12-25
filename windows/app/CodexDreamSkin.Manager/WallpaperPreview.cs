@@ -4,6 +4,7 @@ using Wpf = System.Windows;
 using WpfControls = System.Windows.Controls;
 using WpfInput = System.Windows.Input;
 using WpfMedia = System.Windows.Media;
+using WpfAnimation = System.Windows.Media.Animation;
 
 namespace CodexDreamSkin.Manager;
 
@@ -73,6 +74,18 @@ internal sealed class WallpaperPreview : ElementHost
     _status.Text = message;
     _status.Visibility = Wpf.Visibility.Visible;
     SetMediaSize(SizeF.Empty);
+    Reveal(_status);
+  }
+
+  private void Reveal(Wpf.UIElement element)
+  {
+    if (!Visible || !MainForm.MotionEnabled) return;
+    element.BeginAnimation(Wpf.UIElement.OpacityProperty,
+      new WpfAnimation.DoubleAnimation(.28, 1, TimeSpan.FromMilliseconds(170))
+      {
+        EasingFunction = new WpfAnimation.CubicEase { EasingMode = WpfAnimation.EasingMode.EaseOut },
+        FillBehavior = WpfAnimation.FillBehavior.Stop,
+      });
   }
 
   public void ShowImage(BitmapSource source)
@@ -83,6 +96,7 @@ internal sealed class WallpaperPreview : ElementHost
     _image.Visibility = Wpf.Visibility.Visible;
     _status.Visibility = Wpf.Visibility.Collapsed;
     SetMediaSize(new SizeF(source.PixelWidth, source.PixelHeight));
+    Reveal(_image);
   }
 
   public void ShowVideo(string path)
@@ -106,6 +120,7 @@ internal sealed class WallpaperPreview : ElementHost
       {
         _status.Visibility = Wpf.Visibility.Collapsed;
         SetMediaSize(new SizeF(video.NaturalVideoWidth, video.NaturalVideoHeight));
+        Reveal(video);
       }
       else if (ReferenceEquals(_video, video))
       {

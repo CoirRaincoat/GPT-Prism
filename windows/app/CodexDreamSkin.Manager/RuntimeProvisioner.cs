@@ -23,6 +23,12 @@ internal sealed class RuntimeProvisioner
       ["Engine.scripts.config-utf8.ps1"] = @"payload\scripts\config-utf8.ps1",
       ["Engine.scripts.image-metadata.mjs"] = @"payload\scripts\image-metadata.mjs",
       ["Engine.scripts.injector.mjs"] = @"payload\scripts\injector.mjs",
+      ["Engine.scripts.GlassWindow.cs"] = @"payload\scripts\GlassWindow.cs",
+      ["Engine.scripts.ClientWindows.cs"] = @"payload\scripts\ClientWindows.cs",
+      ["Engine.scripts.glass-install.ps1"] = @"payload\scripts\glass-install.ps1",
+      ["Engine.scripts.glass-wallpaper.ps1"] = @"payload\scripts\glass-wallpaper.ps1",
+      ["Engine.scripts.native-glass.ps1"] = @"payload\scripts\native-glass.ps1",
+      ["Engine.scripts.native-glass.mjs"] = @"payload\scripts\native-glass.mjs",
       ["Engine.scripts.install-dream-skin.ps1"] = @"payload\scripts\install-dream-skin.ps1",
       ["Engine.scripts.localization-windows.ps1"] = @"payload\scripts\localization-windows.ps1",
       ["Engine.scripts.manager-command.ps1"] = @"payload\scripts\manager-command.ps1",
@@ -38,13 +44,17 @@ internal sealed class RuntimeProvisioner
 
   private readonly Assembly _assembly = Assembly.GetExecutingAssembly();
 
-  public RuntimeProvisioner()
+  public RuntimeProvisioner(string? selfTestRoot = null)
   {
-    StateRoot = Path.Combine(
+    StateRoot = selfTestRoot ?? Path.Combine(
       Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
       "CodexDreamSkin");
     var version = _assembly.GetName().Version?.ToString(3) ?? "1.0.0";
-    RuntimeRoot = Path.Combine(StateRoot, "manager-runtime", version);
+    // Keep the upstream theme library, but never overwrite a same-version
+    // upstream executable payload when developing the fork.
+    var runtimeBase = selfTestRoot ?? Path.Combine(
+      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GPT-Prism");
+    RuntimeRoot = Path.Combine(runtimeBase, "manager-runtime", version);
     PayloadRoot = Path.Combine(RuntimeRoot, "payload");
     ScriptsRoot = Path.Combine(PayloadRoot, "scripts");
     NodePath = Path.Combine(RuntimeRoot, "node", "node.exe");
@@ -61,9 +71,10 @@ internal sealed class RuntimeProvisioner
 
   public void EnsureExtracted()
   {
-    EnsureSafeDirectory(StateRoot, StateRoot);
-    EnsureSafeDirectory(Path.Combine(StateRoot, "manager-runtime"), StateRoot);
-    EnsureSafeDirectory(RuntimeRoot, StateRoot);
+    CheckStatePath(StateRoot);
+    var runtimeBase = Directory.GetParent(RuntimeRoot)!.Parent!.FullName;
+    EnsureSafeDirectory(runtimeBase, runtimeBase);
+    EnsureSafeDirectory(RuntimeRoot, runtimeBase);
 
     foreach (var entry in ResourceMap)
     {
@@ -72,6 +83,29 @@ internal sealed class RuntimeProvisioner
     }
 
     ValidateExtractedPayload();
+  }
+
+  public void CheckStatePath(string path)
+  {
+    var full = Path.GetFullPath(path);
+    if (!full.Equals(StateRoot, StringComparison.OrdinalIgnoreCase) &&
+        !full.StartsWith(StateRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+      throw new InvalidOperationException("Invalid state path.");
+    RejectRedirection(full);
+  }
+
+  internal static void RejectRedirection(string path)
+  {
+    for (string? current = path; current != null; current = Path.GetDirectoryName(current))
+    {
+      try
+      {
+        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+          throw new InvalidOperationException("Unexpected redirected manager path.");
+      }
+      catch (FileNotFoundException) { }
+      catch (DirectoryNotFoundException) { }
+    }
   }
 
   public void ValidateExtractedPayload()
@@ -88,12 +122,13 @@ internal sealed class RuntimeProvisioner
 
   private void ExtractAtomically(string resourceName, string destination)
   {
+    RejectRedirection(destination);
     using var resource = _assembly.GetManifestResourceStream(resourceName)
       ?? throw new InvalidOperationException(ManagerLanguage.Text($"EXE 缺少嵌入资源：{resourceName}", $"The executable is missing an embedded resource: {resourceName}"));
 
     var directory = Path.GetDirectoryName(destination)
       ?? throw new InvalidOperationException(ManagerLanguage.Text("嵌入资源目标目录无效。", "The destination directory for embedded resources is invalid."));
-    EnsureSafeDirectory(directory, StateRoot);
+    EnsureSafeDirectory(directory, RuntimeRoot);
 
     if (File.Exists(destination) && StreamsMatch(resource, destination))
     {
@@ -158,26 +193,8 @@ internal sealed class RuntimeProvisioner
       throw new InvalidOperationException(ManagerLanguage.Text($"运行时目录越过受管根目录：{fullPath}", $"The runtime directory is outside the managed root: {fullPath}"));
     }
 
-    var current = fullPath;
-    while (!string.IsNullOrEmpty(current))
-    {
-      if (Directory.Exists(current))
-      {
-        var attributes = File.GetAttributes(current);
-        if ((attributes & FileAttributes.ReparsePoint) != 0)
-        {
-          throw new InvalidOperationException(ManagerLanguage.Text($"运行时目录包含重解析点：{current}", $"The runtime directory contains a reparse point: {current}"));
-        }
-      }
-
-      if (current.Equals(fullRoot, StringComparison.OrdinalIgnoreCase))
-      {
-        break;
-      }
-
-      current = Path.GetDirectoryName(current) ?? string.Empty;
-    }
-
+    RejectRedirection(fullPath);
     Directory.CreateDirectory(fullPath);
+    RejectRedirection(fullPath);
   }
 }

@@ -9,7 +9,7 @@
 Our goal is to bring the frosted glass of Windows Terminal to your conversations. With a theme like Tokyo Night, you could see soft hints of the desktop through the dark blue background while the text and cursor stay sharp.
 
 > [!NOTE]
-> **Early development.** The source includes wallpaper features from the upstream project. Full-window Acrylic on Windows is planned. GPT-Prism has no standalone installer yet.
+> **Early development.** The Windows manager includes experimental Native Glass. Tests on the official client covered new chats, existing GPT conversations, side chats and switching away and back while a reply was streaming in the main chat. The original background can briefly reappear during navigation. See the [test results](./docs/native-glass-research.md). GPT-Prism has no standalone installer yet.
 
 ## What shows through the window?
 
@@ -17,7 +17,7 @@ Our goal is to bring the frosted glass of Windows Terminal to your conversations
 | --- | --- | --- |
 | Still image | A local PNG, JPEG, or WebP behind the conversation | Available in source |
 | Live wallpaper | A muted video loop or a wallpaper from your local Wallpaper Engine library | Available in source on Windows |
-| Windows Desktop Acrylic | A live, blurred view of the desktop and windows behind the entire app | Planned |
+| Windows Desktop Acrylic | Live, blurred colors from the window behind the app | Local preview · [Test coverage](./docs/native-glass.md) |
 
 Wallpaper Engine scenes require a separate installation of SceneViewer. See the [upstream guide](https://github.com/CCDawn/Codex-Dynamic-Skin/blob/139202fd163ddbef3443c6166deb1926dc95b6da/README.en.md#use-wallpaper-engine-wallpapers).
 
@@ -30,11 +30,17 @@ The default **wallpaper-only mode** keeps the app’s colors and typography. The
 
 [Upstream slider demo](./docs/images/slider-demo.gif) · [Manager screenshot](./docs/images/screenshot-manager.png) · [Platform details](./docs/platforms.md)
 
-## Plans for full-window Acrylic on Windows
+## Try Native Glass on Windows
 
-The first goal for GPT-Prism is to support Windows **Desktop Acrylic**. A simple way to test it is to move a colorful window behind a conversation. The blurred colors should follow it across the chat area, title bar, and sidebar while text, icons, and code stay sharp.
+Enable transparency effects in Windows 11 and start the locally built manager. Click **Adjustments** to expand the controls for native glass, background transparency, wallpaper visibility and panel transparency in the same window. **No wallpaper is required** to set and save background transparency. The default is 75%. Turn on native glass to adjust the live window. The illustration is a preview.
 
-We plan to test Chat, Work, and Codex views when maximizing, restoring, and switching focus. Switching back to a wallpaper or restoring the default appearance should also remove the native glass effect.
+On Windows 11 25H2 with client 26.1218.5643.0, a populated conversation showed blurred background colors through the transcript, message bubble, composer and footer. Native Glass can start in a half-screen or small window. Text colors, fonts and sizes follow the current theme.
+
+With no ChatGPT window open, choose **Start and connect…**. If the workbench detects one unconnected window, choose **New window…** to keep it open, or save your work and choose **Restart…**. After confirmation, the manager waits for the original process to exit before starting, identifying and connecting the new window. You can also use the glass switch to confirm the operation and enable glass after connecting.
+
+Prism reuses one separate profile. You may need to sign in on first use. Sign-in persisted across a restart in our test. The official client determines when a session expires. Save all drafts, including those in tray windows. If a verified Prism background instance holds the profile, the manager asks it to quit normally. If the profile remains busy, the connection stops.
+
+**Turning off glass keeps the window and connection open.** You can click again during a change. The last choice takes effect. A local debugging port stays open while connected. The × button hides the workbench in the system tray. **Exit manager** in the tray quits without another prompt. Save your work before disconnecting, switching wallpapers or quitting the manager. These actions request closure of the separate window. See [usage and recovery](./docs/native-glass.md).
 
 ## Build the Windows manager
 

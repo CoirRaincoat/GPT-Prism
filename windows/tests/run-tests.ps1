@@ -8,6 +8,9 @@ $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $Root 'scripts\localization-windows.ps1')
 & (Join-Path $PSScriptRoot 'theme-manager-maintenance.tests.ps1')
 & (Join-Path $PSScriptRoot 'codex-home.tests.ps1')
+& (Join-Path $PSScriptRoot 'glass-wallpaper.tests.ps1')
+& (Join-Path $PSScriptRoot 'glass-command.tests.ps1')
+& (Join-Path $PSScriptRoot 'glass-restart.tests.ps1')
 
 if ((Resolve-DreamSkinLanguage -Language 'zh-CN') -cne 'zh-CN' -or
   (Resolve-DreamSkinLanguage -Language 'en-US') -cne 'en-US') {
@@ -1342,7 +1345,7 @@ try {
     if ([Console]::OutputEncoding.CodePage -ne 65001) {
       [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     }
-    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $managerCommandPath @Arguments
+    $output = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $managerCommandPath @Arguments
     if ($LASTEXITCODE -ne 0) {
       throw "Manager command failed: $($output -join [Environment]::NewLine)"
     }

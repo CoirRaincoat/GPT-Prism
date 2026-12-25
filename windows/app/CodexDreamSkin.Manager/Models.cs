@@ -92,19 +92,29 @@ internal sealed record DreamSkinStatus(
   string? MediaPath,
   WallpaperKind? MediaKind,
   int RevealPercent,
-  int? PanelTransparencyPercent = null)
+  int? PanelTransparencyPercent = null,
+  string? ThemeId = null)
 {
-  public string Summary => Paused
-    ? CodexRunning
-      ? ManagerLanguage.Text("Codex 已打开 · 壁纸已暂停", "Codex is open · Wallpaper paused")
-      : ManagerLanguage.Text("Codex 未打开 · 壁纸已暂停", "Codex is closed · Wallpaper paused")
-    : WatcherRunning
-      ? CodexRunning
-        ? ManagerLanguage.Text("Codex 已连接 · 壁纸运行中", "Codex connected · Wallpaper running")
-        : ManagerLanguage.Text("Codex 未打开 · 壁纸服务运行中", "Codex is closed · Wallpaper service running")
-      : CodexRunning
-        ? ManagerLanguage.Text("Codex 已打开 · 壁纸未启动", "Codex is open · Wallpaper stopped")
-        : ManagerLanguage.Text("Codex 未打开 · 壁纸未启动", "Codex is closed · Wallpaper stopped");
+  // Display only. Process presence still guards operations requiring restart
+  // consent even when the client is hidden or minimized.
+  public int VisibleWindows { get; init; } = -1;
+  public string Summary
+  {
+    get
+    {
+      var client = VisibleWindows switch
+      {
+        < 0 => ManagerLanguage.Text("窗口状态未知", "Window status unknown"),
+        0 => ManagerLanguage.Text("未发现 ChatGPT 主窗口", "No ChatGPT window"),
+        1 => ManagerLanguage.Text("已检测到 ChatGPT", "ChatGPT detected"),
+        _ => ManagerLanguage.Text($"已检测到 {VisibleWindows} 个 ChatGPT 窗口", $"{VisibleWindows} ChatGPT windows"),
+      };
+      var wallpaper = Paused ? ManagerLanguage.Text("壁纸已暂停", "Wallpaper paused")
+        : WatcherRunning ? ManagerLanguage.Text("壁纸服务运行中", "Wallpaper service running")
+        : ManagerLanguage.Text("壁纸未启动", "Wallpaper stopped");
+      return $"{client} · {wallpaper}";
+    }
+  }
 
   public string CurrentWallpaperLabel => !string.IsNullOrWhiteSpace(ActiveTheme)
     ? ActiveTheme

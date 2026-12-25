@@ -45,7 +45,7 @@ const runManagerCommand = (argumentsList) => new Promise((resolve, reject) => {
   const child = spawn("powershell.exe", [
     "-NoProfile",
     "-ExecutionPolicy",
-    "Bypass",
+    "RemoteSigned",
     "-File",
     managerCommandPath,
     ...argumentsList,
@@ -252,13 +252,16 @@ try {
     });
     await new Promise((resolve, reject) => {
       sceneStreamServer.once("error", reject);
-      sceneStreamServer.listen(17866, "127.0.0.1", resolve);
+      // Fixed ports can fall inside a Windows excluded TCP range.
+      sceneStreamServer.listen(0, "127.0.0.1", resolve);
     });
     try {
+      const liveUrl = new URL(streamUrl);
+      liveUrl.port = String(sceneStreamServer.address().port);
       const sceneApplied = await runManagerCommand([
         "-Action", "UseSceneStream",
         "-Path", path.join(sceneWorkshopDirectory, "scene.pkg"),
-        "-StreamUrl", streamUrl,
+        "-StreamUrl", liveUrl.href,
         "-StateRoot", sceneStateRoot,
       ]);
       assert.equal(sceneApplied.code, 0, sceneApplied.stderr);
@@ -266,7 +269,7 @@ try {
       assert.equal(sceneAppliedPayload.mediaType, "scene");
       const checkedAppliedScene = await runInjector(path.join(sceneStateRoot, "active-theme"));
       assert.equal(checkedAppliedScene.code, 0, checkedAppliedScene.stderr);
-      assert.equal(JSON.parse(checkedAppliedScene.stdout).media.streamUrl, streamUrl);
+      assert.equal(JSON.parse(checkedAppliedScene.stdout).media.streamUrl, liveUrl.href);
     } finally {
       await new Promise((resolve) => sceneStreamServer.close(resolve));
     }

@@ -1,23 +1,84 @@
 namespace CodexDreamSkin.Manager;
 
-internal sealed class SavedThemesDialog : Form
+// Both pickers contain ordinary WinForms controls only. Keep the fade on
+// these modal windows, away from the live wallpaper and composition surface.
+internal abstract class LibraryDialog : Form
 {
-  private static readonly Color Canvas = Color.FromArgb(17, 19, 24);
-  private static readonly Color Surface = Color.FromArgb(25, 28, 35);
-  private static readonly Color SurfaceRaised = Color.FromArgb(34, 38, 47);
-  private static readonly Color SurfaceHover = Color.FromArgb(44, 48, 58);
-  private static readonly Color Accent = Color.FromArgb(225, 105, 131);
-  private static readonly Color AccentHover = Color.FromArgb(240, 124, 149);
-  private static readonly Color TextPrimary = Color.FromArgb(244, 240, 243);
-  private static readonly Color TextMuted = Color.FromArgb(167, 170, 180);
+  protected static readonly Color Canvas = Color.FromArgb(17, 19, 24);
+  protected static readonly Color Surface = Color.FromArgb(25, 28, 35);
+  protected static readonly Color SurfaceRaised = Color.FromArgb(34, 38, 47);
+  protected static readonly Color TextPrimary = Color.FromArgb(244, 240, 243);
+  protected static readonly Color TextMuted = Color.FromArgb(167, 170, 180);
+  private readonly WorkbenchSceneMotion _appearance;
+  private WorkbenchSceneMotion? _listArrival;
+  private bool _exiting, _exitComplete;
 
+  protected LibraryDialog()
+  {
+    _appearance = new(this, progress => Opacity = .04 + .96 * progress);
+  }
+
+  protected override void OnLoad(EventArgs e)
+  {
+    _appearance.Snap(!Modal || !MainForm.MotionEnabled);
+    base.OnLoad(e);
+  }
+
+  protected override void OnShown(EventArgs e)
+  {
+    _appearance.To(true, 165);
+    base.OnShown(e);
+  }
+
+  protected void RevealItems(ListBox list)
+  {
+    // Keep native scrolling, multi-selection and the focus rectangle intact.
+    if (_exiting || list.Items.Count == 0 || !list.Visible || !MainForm.MotionEnabled) return;
+    _listArrival ??= new(list, value => list.ForeColor = MainForm.Blend(TextMuted, TextPrimary, value));
+    _listArrival.Snap(false);
+    _listArrival.To(true, 160);
+  }
+
+  protected override void OnFormClosing(FormClosingEventArgs e)
+  {
+    // ShowDialog checks DialogResult again on the next message-loop pass.
+    // Validate once, retain OK/Cancel across the fade and never delay shutdown.
+    if (_exitComplete) return;
+    bool userClose = e.CloseReason is CloseReason.UserClosing or CloseReason.None;
+    if (_exiting && userClose)
+    {
+      DialogResult = DialogResult.None;
+      e.Cancel = true;
+      return;
+    }
+    base.OnFormClosing(e);
+    if (e.Cancel || !userClose || !Modal || !Visible || !IsHandleCreated ||
+        _appearance.Current == 0 || !MainForm.MotionEnabled) return;
+    var result = DialogResult == DialogResult.None ? DialogResult.Cancel : DialogResult;
+    _exiting = true;
+    e.Cancel = true;
+    DialogResult = DialogResult.None;
+    Enabled = false;
+    _appearance.To(false, 120, () =>
+    {
+      _exitComplete = true;
+      DialogResult = result;
+    });
+    // The system motion preference may have changed before To() started.
+    if (_exitComplete) e.Cancel = false;
+  }
+}
+
+internal sealed class SavedThemesDialog : LibraryDialog
+{
   private readonly DreamSkinService _service;
   private readonly CancellationToken _cancellationToken;
   private readonly ListBox _themes = new();
   private readonly TextBox _nameBox = new();
-  private readonly Label _statusLabel = new();
-  private readonly ActionButton _applyButton = new(ActionGlyph.Apply);
-  private readonly ActionButton _saveButton = new(ActionGlyph.SavedThemes);
+  private readonly DialogStatusLabel _statusLabel = new(TextMuted);
+  private readonly DialogErrorDetails _errorDetails = new() { BackColor = Surface, ForeColor = TextPrimary };
+  private readonly MainForm.DeskButton _applyButton = new(ActionGlyph.Apply) { Primary = true };
+  private readonly MainForm.DeskButton _saveButton = new(ActionGlyph.SavedThemes);
   private bool _busy;
 
   public SavedThemesDialog(DreamSkinService service, CancellationToken cancellationToken)
@@ -54,13 +115,14 @@ internal sealed class SavedThemesDialog : Form
     {
       Dock = DockStyle.Fill,
       ColumnCount = 1,
-      RowCount = 5,
+      RowCount = 6,
       Padding = new Padding(20),
       BackColor = Canvas,
     };
     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
     layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+    layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
 
@@ -84,12 +146,9 @@ internal sealed class SavedThemesDialog : Form
     _themes.SelectedIndexChanged += (_, _) => UpdateActionState();
     layout.Controls.Add(_themes, 0, 1);
 
-    _statusLabel.Dock = DockStyle.Fill;
-    _statusLabel.ForeColor = TextMuted;
-    _statusLabel.Text = ManagerLanguage.Text("正在读取已保存主题…", "Loading saved themes…");
-    _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-    _statusLabel.AutoEllipsis = true;
+    _statusLabel.Display(ManagerLanguage.Text("正在读取已保存主题…", "Loading saved themes…"));
     layout.Controls.Add(_statusLabel, 0, 2);
+    layout.Controls.Add(_errorDetails, 0, 3);
 
     var savePanel = new TableLayoutPanel
     {
@@ -108,12 +167,12 @@ internal sealed class SavedThemesDialog : Form
     _nameBox.AccessibleName = ManagerLanguage.Text("当前主题名称", "Current theme name");
     _nameBox.TextChanged += (_, _) => UpdateActionState();
     savePanel.Controls.Add(_nameBox, 0, 0);
-    ConfigureButton(_saveButton, ManagerLanguage.Text("保存当前主题", "Save current"), false);
+    _saveButton.Text = ManagerLanguage.Text("保存当前主题", "Save current");
     _saveButton.Dock = DockStyle.Fill;
     _saveButton.AccessibleName = ManagerLanguage.Text("保存当前主题", "Save current theme");
     _saveButton.Click += async (_, _) => await SaveCurrentThemeAsync();
     savePanel.Controls.Add(_saveButton, 1, 0);
-    layout.Controls.Add(savePanel, 0, 3);
+    layout.Controls.Add(savePanel, 0, 4);
 
     var actions = new FlowLayoutPanel
     {
@@ -123,28 +182,27 @@ internal sealed class SavedThemesDialog : Form
       BackColor = Canvas,
       Padding = new Padding(0, 4, 0, 0),
     };
-    var closeButton = new ActionButton(ActionGlyph.Close) { DialogResult = DialogResult.Cancel, Width = 92, Height = 34 };
-    ConfigureButton(closeButton, ManagerLanguage.Text("关闭", "Close"), false);
+    var closeButton = new MainForm.DeskButton(ActionGlyph.Close) { DialogResult = DialogResult.Cancel, Width = 92, Height = 34 };
+    closeButton.Text = ManagerLanguage.Text("关闭", "Close");
     closeButton.AccessibleName = ManagerLanguage.Text("关闭已保存主题窗口", "Close the saved themes window");
-    ConfigureButton(_applyButton, ManagerLanguage.Text("应用主题", "Apply theme"), true);
+    _applyButton.Text = ManagerLanguage.Text("应用主题", "Apply theme");
     _applyButton.Width = 112;
     _applyButton.Height = 34;
     _applyButton.AccessibleName = ManagerLanguage.Text("应用选中的主题", "Apply the selected theme");
     _applyButton.Click += async (_, _) => await ApplySelectedThemeAsync();
     actions.Controls.Add(closeButton);
     actions.Controls.Add(_applyButton);
-    layout.Controls.Add(actions, 0, 4);
+    layout.Controls.Add(actions, 0, 5);
 
     CancelButton = closeButton;
     Controls.Add(layout);
     UpdateActionState();
   }
 
-  private async Task ReloadThemesAsync(string? selectedId = null)
+  private async Task ReloadThemesAsync(SavedTheme? saved = null)
   {
     SetBusy(true);
-    _statusLabel.ForeColor = TextMuted;
-    _statusLabel.Text = ManagerLanguage.Text("正在读取已保存主题…", "Loading saved themes…");
+    _statusLabel.Display(ManagerLanguage.Text("正在读取已保存主题…", "Loading saved themes…"));
     try
     {
       var themes = await _service.ListSavedThemesAsync(_cancellationToken);
@@ -160,6 +218,7 @@ internal sealed class SavedThemesDialog : Form
         {
           _themes.Items.Add(theme);
         }
+        var selectedId = saved?.Id;
         var selectedIndex = string.IsNullOrWhiteSpace(selectedId)
           ? -1
           : themes.ToList().FindIndex(theme => theme.Id.Equals(selectedId, StringComparison.Ordinal));
@@ -172,17 +231,25 @@ internal sealed class SavedThemesDialog : Form
       {
         _themes.EndUpdate();
       }
-      _statusLabel.Text = themes.Count == 0
-        ? ManagerLanguage.Text("暂无已保存主题。", "No saved themes yet.")
-        : ManagerLanguage.Text($"共 {themes.Count} 个主题，支持静态和动态壁纸。", $"Saved themes: {themes.Count}. Static and animated wallpapers are supported.");
+      RevealItems(_themes);
+      _statusLabel.Display(saved is not null
+        ? ManagerLanguage.Text($"已保存：{saved.Name}", $"Saved: {saved.Name}")
+        : themes.Count == 0
+          ? ManagerLanguage.Text("暂无已保存主题。", "No saved themes yet.")
+          : ManagerLanguage.Text($"共 {themes.Count} 个主题，支持静态和动态壁纸。", $"Saved themes: {themes.Count}. Static and animated wallpapers are supported."));
     }
     catch (OperationCanceledException)
     {
-      _statusLabel.Text = ManagerLanguage.Text("读取已取消。", "Loading cancelled.");
+      _statusLabel.Display(saved is null
+        ? ManagerLanguage.Text("读取已取消。", "Loading cancelled.")
+        : ManagerLanguage.Text("主题已保存，刷新列表已取消。", "Theme saved. List refresh cancelled."));
     }
     catch (Exception exception)
     {
-      ShowError(exception);
+      var summary = saved is null
+        ? ManagerLanguage.Text("无法读取已保存主题。", "Could not load saved themes.")
+        : ManagerLanguage.Text("主题已保存，但无法刷新列表。", "Theme saved, but the list could not be refreshed.");
+      _errorDetails.ShowError(_statusLabel, summary, exception);
     }
     finally
     {
@@ -202,25 +269,23 @@ internal sealed class SavedThemesDialog : Form
       return;
     }
     SetBusy(true);
-    _statusLabel.ForeColor = TextMuted;
-    _statusLabel.Text = ManagerLanguage.Text("正在保存当前主题…", "Saving the current theme…");
+    _statusLabel.Display(ManagerLanguage.Text("正在保存当前主题…", "Saving the current theme…"));
     try
     {
       var saved = await _service.SaveCurrentThemeAsync(name, _cancellationToken);
-      _nameBox.Clear();
-      await ReloadThemesAsync(saved.Id);
       if (!IsDisposed)
       {
-        _statusLabel.Text = ManagerLanguage.Text($"已保存：{saved.Name}", $"Saved: {saved.Name}");
+        _nameBox.Clear();
+        await ReloadThemesAsync(saved);
       }
     }
     catch (OperationCanceledException)
     {
-      _statusLabel.Text = ManagerLanguage.Text("保存已取消。", "Save cancelled.");
+      _statusLabel.Display(ManagerLanguage.Text("保存已取消。", "Save cancelled."));
     }
     catch (Exception exception)
     {
-      ShowError(exception);
+      _errorDetails.ShowError(_statusLabel, ManagerLanguage.Text("无法保存当前主题。", "Could not save the current theme."), exception);
     }
     finally
     {
@@ -238,20 +303,19 @@ internal sealed class SavedThemesDialog : Form
       return;
     }
     SetBusy(true);
-    _statusLabel.ForeColor = TextMuted;
-    _statusLabel.Text = ManagerLanguage.Text($"正在应用：{selectedTheme.Name}…", $"Applying: {selectedTheme.Name}…");
+    _statusLabel.Display(ManagerLanguage.Text($"正在应用：{selectedTheme.Name}…", $"Applying: {selectedTheme.Name}…"));
     try
     {
       LastAppliedTheme = await _service.ApplySavedThemeAsync(selectedTheme.Id, _cancellationToken);
-      _statusLabel.Text = ManagerLanguage.Text($"已应用：{LastAppliedTheme.Name}", $"Applied: {LastAppliedTheme.Name}");
+      _statusLabel.Display(ManagerLanguage.Text($"已应用：{LastAppliedTheme.Name}", $"Applied: {LastAppliedTheme.Name}"));
     }
     catch (OperationCanceledException)
     {
-      _statusLabel.Text = ManagerLanguage.Text("应用已取消。", "Apply cancelled.");
+      _statusLabel.Display(ManagerLanguage.Text("应用已取消。", "Apply cancelled."));
     }
     catch (Exception exception)
     {
-      ShowError(exception);
+      _errorDetails.ShowError(_statusLabel, ManagerLanguage.Text("无法应用所选主题。", "Could not apply the selected theme."), exception);
     }
     finally
     {
@@ -265,6 +329,7 @@ internal sealed class SavedThemesDialog : Form
   private void SetBusy(bool busy)
   {
     _busy = busy;
+    if (busy) _errorDetails.Collapse();
     _themes.Enabled = !busy;
     _nameBox.Enabled = !busy;
     UpdateActionState();
@@ -276,23 +341,80 @@ internal sealed class SavedThemesDialog : Form
     _applyButton.Enabled = !_busy && _themes.SelectedItem is SavedTheme;
     _saveButton.Enabled = !_busy && !string.IsNullOrWhiteSpace(_nameBox.Text);
   }
+}
 
-  private void ShowError(Exception exception)
+internal sealed class DialogStatusLabel : Label
+{
+  private readonly WorkbenchSceneMotion _arrival;
+  private readonly Color _normal;
+  private Color _ink;
+
+  public DialogStatusLabel(Color normal)
   {
-    _statusLabel.Text = exception.Message;
-    _statusLabel.ForeColor = Color.FromArgb(246, 128, 128);
-    MessageBox.Show(exception.Message, ManagerLanguage.Text("Codex 动态壁纸", "Codex Dynamic Skin"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+    _normal = normal;
+    Dock = DockStyle.Fill;
+    TextAlign = ContentAlignment.MiddleLeft;
+    AutoEllipsis = true;
+    UseMnemonic = false;
+    LiveSetting = System.Windows.Forms.Automation.AutomationLiveSetting.Polite;
+    _arrival = new(this, value => ForeColor = MainForm.Blend(BackColor, _ink, .55f + .45f * value));
   }
 
-  private static void ConfigureButton(Button button, string text, bool primary)
+  public void Display(string message, bool error = false)
   {
-    button.Text = text;
-    button.FlatStyle = FlatStyle.Flat;
-    button.FlatAppearance.BorderSize = primary ? 0 : 1;
-    button.FlatAppearance.BorderColor = Color.FromArgb(70, 75, 88);
-    button.BackColor = primary ? Accent : SurfaceRaised;
-    button.ForeColor = primary ? Color.White : TextPrimary;
-    button.Cursor = Cursors.Hand;
-    button.FlatAppearance.MouseOverBackColor = primary ? AccentHover : SurfaceHover;
+    if (IsDisposed || Disposing) return;
+    var ink = error ? Color.FromArgb(246, 128, 128) : _normal;
+    if (Text == message && _ink == ink) return;
+    _ink = ink;
+    Text = message;
+    if (IsHandleCreated && Visible && MainForm.MotionEnabled) _arrival.Snap(false);
+    _arrival.To(true, 160);
+  }
+}
+
+// An auto-sized table row collapses when this control is hidden, leaving the
+// full list area available during normal operation in both library dialogs.
+internal sealed class DialogErrorDetails : TextBox
+{
+  private readonly WorkbenchSceneMotion _disclosure;
+
+  public DialogErrorDetails()
+  {
+    Visible = false;
+    Dock = DockStyle.Top;
+    Multiline = true;
+    AutoSize = false;
+    ReadOnly = true;
+    WordWrap = true;
+    ScrollBars = ScrollBars.Vertical;
+    BorderStyle = BorderStyle.FixedSingle;
+    Height = 0;
+    _disclosure = new(this, ResizeDetails);
+    DpiChangedAfterParent += (_, _) => ResizeDetails(_disclosure.Current);
+    AccessibleName = ManagerLanguage.Text("错误详情", "Error details");
+  }
+
+  private void ResizeDetails(float progress) =>
+    Height = (int)MathF.Round(62 * DeviceDpi / 96f * progress);
+
+  public void Collapse()
+  {
+    TabStop = false;
+    _disclosure.To(false, 140, () => Visible = false);
+  }
+
+  public void ShowError(DialogStatusLabel status, string summary, Exception exception)
+  {
+    if (IsDisposed || Disposing) return;
+    status.Display(summary, error: true);
+    Text = exception.Message.Trim().ReplaceLineEndings();
+    if (TextLength == 0)
+    {
+      Collapse();
+      return;
+    }
+    TabStop = true;
+    Visible = true;
+    _disclosure.To(true);
   }
 }
