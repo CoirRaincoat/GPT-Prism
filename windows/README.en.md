@@ -1,65 +1,26 @@
-# Codex 动态壁纸
+# GPT-Prism for Windows
 
 <p align="center">
   <a href="./README.md">中文</a> · <strong>English</strong>
 </p>
 
-Codex 动态壁纸 loads an external theme into the official Codex Windows desktop app through loopback CDP. The native sidebar, project picker, task content, and composer remain interactive. The tool does not modify WindowsApps, `app.asar`, or the app signature.
+This guide covers the `feat/native-glass` development branch. The manager applies styles over a local CDP connection and supports system Acrylic on Windows 11. The official app, its signature and its installation files stay intact. Upstream installers and portable binaries do not include the changes on this branch.
 
-## For users: install
+## Build and launch
 
-**Option 1: Setup installer (recommended)** — download `CodexDreamSkin-Setup-vX.Y.Z.exe` from [GitHub Releases](https://github.com/CCDawn/Codex-Dynamic-Skin/releases) and run the wizard (per-user, no administrator rights, optional launch at sign-in); a **Codex 动态壁纸** entry appears in the Start Menu. See [`docs/install-windows.md`](../docs/install-windows.md).
-
-**Option 2: single-file EXE** — install-free and portable:
-
-1. Download [`CodexDreamSkinManager.exe`](https://github.com/CCDawn/Codex-Dynamic-Skin/releases/latest/download/CodexDreamSkinManager.exe).
-2. Run it and choose **添加壁纸** to import an image or video.
-3. Select a wallpaper and choose **应用到 Codex**. Use **启动 / 重新应用** when needed.
-
-The release is a self-contained, single-file app with the tested wallpaper engine and Node.js runtime embedded. End users do not need Node.js, the .NET SDK, manual PowerShell commands, or administrator access.
-
-> The current release is unsigned, so Windows may show an “Unknown publisher” warning. Download only from this repository’s Releases page and verify the published SHA256.
+1. On Windows x64, install Git, Node.js 22 or later and the .NET 8 SDK. Install and launch the Microsoft Store client once for the current user (`app\ChatGPT.exe` in the `OpenAI.Codex` package).
+2. Follow the [branch and build instructions](../README.en.md#build-the-windows-manager) and run `.\windows\app\build-manager.ps1` from the repository root. The default build runs the Windows regression suite and a self-test of the executable.
+3. Launch `windows\dist\CodexDreamSkinManager.exe`. It includes the wallpaper runtime. For Native Glass, enable transparency effects in Windows 11.
 
 ## Manager features
 
-The manager browses and previews PNG, JPEG, WebP, MP4, and WebM libraries; starts, reapplies, pauses,
-restores, and switches wallpapers; controls wallpaper reveal; exposes tray actions; and offers optional
-per-user startup.
+- Add PNG, JPEG, WebP, MP4 or WebM files, or import local Workshop videos and [Wallpaper Engine scenes](#wallpaper-engine-scenes). Web wallpapers are currently unsupported.
+- Open **Adjustments** for glass alone or blend it with a local picture, a video or a built-in scene stream. [Three sliders](../README.en.md#adjust-transparency) control the wallpaper, theme tint and panel backgrounds independently.
+- You can keep your regular window. Prism reuses its own separate profile and may require sign-in on first use. The × button hides the manager in the tray. Save drafts before choosing **Restore Codex**, disconnecting or exiting. [Connection and recovery](../README.en.md#connect-and-restore)
 
-## For developers: build and script install
+## Legacy scripts
 
-Build it with:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\app\build-manager.ps1
-```
-
-The build runs the Windows regression suite, embeds a trusted local Node.js 22+ runtime, publishes a
-self-contained `win-x64` executable, and runs a post-publish self-test. Output is written to
-`windows/dist`.
-
-### Source and script requirements
-
-- Windows 10 or newer on x64 (the installer declares Windows 10 as its minimum).
-- The official `OpenAI.Codex` app installed from Microsoft Store and registered for the current user.
-- Release Setup.exe bundles Node.js. Only source-based use needs Node.js 22 or
-  newer on `PATH`.
-- Windows PowerShell 5.1 or newer (the installer invokes it in the background;
-  ordinary users do not open it).
-
-## Release install (recommended for users)
-
-Download `CodexDreamSkin-Setup-vX.Y.Z.exe` from
-[GitHub Releases](https://github.com/CCDawn/Codex-Dynamic-Skin/releases) and
-follow [`docs/install-windows.md`](../docs/install-windows.md). The installer
-contains the pinned Node runtime, so users do not need a source checkout or to
-run a `.ps1` file. It installs per-user and should not request administrator
-access. An unsigned download may occasionally trigger SmartScreen; use
-**More info → Run anyway** only after checking the file came from this Release,
-and never disable Defender. Updates are new Setup.exe packages installed over
-the existing copy; themes and images are retained.
-
-These dependencies apply only to source scripts and local builds, not to the release EXE above. Run the installer after Codex has fully exited.
+These commands maintain the inherited theme engine and tray shortcuts. Manager users can skip them. The scripts use Windows PowerShell 5.1 and a local installation of Node.js 22 or later. Save work and exit the client before running the installer script.
 
 ### Install from source
 
@@ -84,11 +45,11 @@ Pass `-Port` during installation to use a fixed custom port. Valid ports range f
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-dream-skin.ps1 -Port 9444
 ```
 
-## Update
+## Update the legacy scripts
 
 Exit the Dream Skin tray and close Codex, update the checkout (`git pull`, or download the latest source again), then rerun the install command above. The installer atomically replaces the managed runtime and rebuilds its shortcuts without deleting the active theme, saved themes, or imported images.
 
-## Launch and verify
+## Launch and verify with the shortcuts
 
 The `Codex 动态壁纸` shortcut is the recommended launcher. It asks for confirmation before restarting an open Codex window.
 
@@ -167,6 +128,16 @@ trusted content only.
 
 Animated wallpapers are always muted, looped, pointer-transparent, and paused while the Codex page is hidden. Videos may be at most 128 MB and are transferred to the current renderer in bounded CDP chunks; they are not uploaded or embedded wholesale in the bootstrap script. Audio, playlists, and Live2D are outside this MVP.
 
+## Wallpaper Engine scenes
+
+Start Wallpaper Engine from the Steam library containing the scene. Import the scene in the manager, select its card and click **Apply to Codex**. Save drafts before the first load, which may refresh the page. If direct playback fails, Prism tries the static Workshop preview.
+
+- A configured external SceneViewer takes priority. Prism looks at `CODEX_DREAM_SKIN_SCENE_VIEWER`, then `%LOCALAPPDATA%\CodexDreamSkin\scene-runtime\SceneViewer.exe`, then `scene-runtime\SceneViewer.exe` beside the manager. Like the [upstream project](https://github.com/CCDawn/Codex-Dynamic-Skin/blob/139202fd163ddbef3443c6166deb1926dc95b6da/README.en.md#use-wallpaper-engine-wallpapers), Prism does not bundle or download that component.
+- Without SceneViewer, the manager verifies the running engine’s path and signature and uses the [official command line](https://help.wallpaperengine.io/en/functionality/cli.html#open-wallpaper) to open a separate off-screen scene window. Only this window is captured. Windows encodes a silent H.264 stream in memory and feeds it to the client over a token-protected loopback address.
+- The built-in stream targets 15 fps and fits the display and scene aspect ratio, up to 2560×1440 landscape or 1440×2560 portrait. If encoder initialization fails, the manager tries a lower resolution. The manager leaves Wallpaper Engine’s desktop quality settings untouched.
+- Only the built-in stream supports simultaneous Native Glass. An external SceneViewer session uses pause and resume instead. At 0% visibility, playback pauses in the app. The engine may continue rendering in the background.
+- The scene window may appear in the task switcher. Rendering and encoding use extra CPU, GPU and memory. Wallpaper Engine controls scene scripts and audio.
+
 ## Restore and remove shortcuts
 
 Restore the stock appearance. If Codex is running, confirm its closure and relaunch:
@@ -189,6 +160,9 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\restore-
 
 | Purpose | Path |
 |---------|------|
+| Manager runtime | `%LOCALAPPDATA%\GPT-Prism\manager-runtime\<version>` |
+| Separate window profile | `%LOCALAPPDATA%\GPT-Prism\native-glass-profile` |
+| Glass preferences | `%LOCALAPPDATA%\GPT-Prism\native-glass.json` |
 | Wallpaper state root | `%LOCALAPPDATA%\CodexDreamSkin` |
 | Active theme | `%LOCALAPPDATA%\CodexDreamSkin\active-theme` |
 | Saved themes | `%LOCALAPPDATA%\CodexDreamSkin\themes` |
