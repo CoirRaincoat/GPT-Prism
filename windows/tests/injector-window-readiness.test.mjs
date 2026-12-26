@@ -187,6 +187,120 @@ async function verify(overrides = {}) {
   return { result, session };
 }
 
+function videoFixture({
+  reveal = 0.6, opacity = "0.6", media = {}, advance = 6, dropped = 0,
+  hidden = false, poster = false, stream = false, replaceSource = false,
+  nextTime = 0.75, stopStream = false,
+} = {}) {
+  const dom = makeDomFixture({ visibilityState: hidden ? "hidden" : "visible", hidden });
+  const runtime = dom.window.__CODEX_DREAM_SKIN_STATE__;
+  runtime.config = { mediaType: "video", wallpaperReveal: reveal, transport: poster ? "poster" : "video" };
+  if (poster) runtime.posterArtUrl = "data:image/jpeg;base64,AA==";
+  else runtime.mediaUrl = stopStream ? null : "blob:app://fixture/video";
+  if (stream) {
+    runtime.config.streamUrl = "fixture-stream";
+    runtime.streamStats = stream;
+  }
+  let sampled = false;
+  const element = {
+    ...makeElement({ style: { opacity } }),
+    src: runtime.mediaUrl ?? "", currentSrc: runtime.mediaUrl ?? "", muted: true, loop: !stream,
+    currentTime: 0.5,
+    readyState: 4, videoWidth: 640, videoHeight: 360, paused: false, error: null, ended: false,
+    getVideoPlaybackQuality: () => ({
+      totalVideoFrames: 10 + (sampled ? advance : 0),
+      droppedVideoFrames: sampled ? dropped : 0,
+    }),
+    ...media,
+  };
+  const lookup = dom.document.getElementById;
+  dom.document.getElementById = id => !poster && id === "codex-dream-skin-media" ? element : lookup(id);
+  const session = makeSession({ dom });
+  const probe = previous => verifySession(session, "page-main", "fixture-theme", "fixture-revision", previous);
+  const tick = () => {
+    sampled = true;
+    element.currentTime = nextTime;
+    if (replaceSource) runtime.mediaUrl = "blob:app://fixture/replacement";
+  };
+  return { probe, tick, element };
+}
+
+async function verifyVideo(options) {
+  const { probe, tick } = videoFixture(options);
+  const first = await probe();
+  tick();
+  const result = await probe(first);
+  assert.doesNotMatch(JSON.stringify(result), /blob:app:|fixture-stream/);
+  return result;
+}
+
+test("video polling waits for a decoded frame and accepts short loops without a page timer", async () => {
+  const { probe, tick, element } = videoFixture();
+  const first = await probe();
+  assert.equal(first.mediaReady, true);
+  assert.equal(first.pass, false);
+  element.currentTime += 0.05;
+  const slow = await probe(first);
+  assert.equal(slow.mediaPlaying, false);
+  assert.equal(slow.pass, false);
+  tick();
+  assert.equal((await probe(slow)).pass, true);
+  assert.equal((await probe({ ...slow, revision: "previous" })).pass, false);
+  assert.equal((await verifyVideo({ nextTime: 0.1 })).pass, true);
+  assert.equal((await verifyVideo({ nextTime: 0.5 })).pass, false);
+  assert.equal((await verifyVideo({ nextTime: NaN })).pass, false);
+});
+
+test("visible videos require advancing non-dropped frames and the selected CSS reveal", async () => {
+  for (const [reveal, opacity] of [[1, "1"], [0.6, "0.6"], [0.754, "0.75"], [0.01, "0.01"]]) {
+    const result = await verifyVideo({ reveal, opacity });
+    assert.equal(result.pass, true);
+    assert.equal(result.mediaPlaying, true);
+  }
+  for (const failure of [
+    { opacity: "1" }, { opacity: "0.61" }, { reveal: 1.1, opacity: "1.1" },
+    { advance: 0 }, { dropped: 6 }, { replaceSource: true }, { media: { paused: true } },
+    { media: { readyState: 1 } }, { media: { videoWidth: 0 } }, { media: { error: { code: 3 } } },
+    { media: { muted: false } }, { media: { loop: false } }, { media: { isConnected: false } },
+    { media: { currentSrc: "blob:app://fixture/previous" } },
+  ]) {
+    const result = await verifyVideo(failure);
+    assert.equal(result.pass, false, JSON.stringify(failure));
+    assert.equal(result.mediaPlaying, false);
+  }
+});
+
+test("deferred, poster and intentionally paused videos never claim active playback", async () => {
+  for (const options of [
+    { hidden: true }, { poster: true }, { reveal: 0, opacity: "0", media: { paused: true } },
+  ]) {
+    const result = await verifyVideo(options);
+    assert.equal(result.pass, true);
+    assert.equal(result.mediaPlaying, false);
+  }
+  assert.equal((await verifyVideo({ reveal: 0, opacity: "0" })).pass, false);
+  assert.equal((await verifyVideo({ reveal: 0, opacity: "1", media: { paused: true } })).pass, false);
+});
+
+test("scene playback still needs stream byte and chunk evidence", async () => {
+  assert.equal((await verifyVideo({ stream: { chunks: 1, bytes: 250 } })).pass, true);
+  assert.equal((await verifyVideo({ stream: { chunks: 0, bytes: 250 } })).pass, false);
+  assert.equal((await verifyVideo({ stream: { chunks: 1, bytes: 0 } })).pass, false);
+});
+
+test("zero reveal requires a paused file or a stopped scene with no attached source", async () => {
+  const stopped = { reveal: 0, opacity: "0", media: { paused: true, readyState: 0 } };
+  assert.equal((await verifyVideo(stopped)).pass, true);
+  const scene = { ...stopped, stream: { chunks: 0, bytes: 0 }, stopStream: true };
+  const result = await verifyVideo(scene);
+  assert.equal(result.pass, true);
+  assert.equal(result.mediaReady, false);
+  assert.equal(result.mediaPlaying, false);
+  assert.equal((await verifyVideo({ ...scene, stopStream: false })).pass, false);
+  assert.equal((await verifyVideo({ ...scene, media: { paused: false } })).pass, false);
+  assert.equal((await verifyVideo({ ...scene, media: { paused: true, src: "stale" } })).pass, false);
+});
+
 test("normal L1 renderer requires and records the exact target window binding", async () => {
   const { result, session } = await verify();
   assert.equal(result.pass, true);
@@ -344,6 +458,8 @@ test("home verification does not require a fixed suggestion-card count", async (
   });
   assert.equal(homeWithOneSuggestion.result.homePresent, true);
   assert.equal(homeWithOneSuggestion.result.visibleCardCount, 1);
+  assert.equal(homeWithOneSuggestion.result.visibleSuggestionLabelCount, 1);
+  assert.doesNotMatch(JSON.stringify(homeWithOneSuggestion.result), /One real card/);
   assert.equal(homeWithOneSuggestion.result.pass, true);
 
   const mismatchedSuggestion = {

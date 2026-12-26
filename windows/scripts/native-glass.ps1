@@ -13,7 +13,7 @@ $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'common-windows.ps1')
 . (Join-Path $PSScriptRoot 'theme-windows.ps1')
 . (Join-Path $PSScriptRoot 'glass-install.ps1')
-. (Join-Path $PSScriptRoot 'glass-wallpaper.ps1')
+. (Join-Path $PSScriptRoot 'prism-wallpaper.ps1')
 
 function Send-PrismStatus([string]$Status) {
     try { [Console]::WriteLine($Status) } catch [IO.IOException] { }
@@ -74,36 +74,14 @@ function Get-PrismPage([int]$Port, [string]$Browser, [switch]$Repair) {
     return @{ browser = $version.BrowserId; port = $Port; page = $page }
 }
 
-function Get-PrismMain([int]$OwnerId) {
-    # A UIA menu can appear late or belong to a popup. Use the same native
-    # frame signature as the workbench, only within the verified owner.
-    $candidates = @(foreach ($h in [Prism.Glass.Desktop]::WindowsFor($OwnerId)) {
-        if ([Prism.Glass.ClientWindows]::IsAppFrame($h, $OwnerId)) { $h }
-    })
-    if ($candidates.Count -eq 1) { return $candidates[0] }
-}
-
-function Get-PrismSessionWindow([int]$Port, $Registered) {
-    $listeners = @(Get-DreamSkinPortListeners $Port)
-    if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1') { return $null }
-    $ownerProcess = Get-Process -Id $listeners[0].OwningProcess
-    try {
-        $stamp = $ownerProcess.StartTime.ToFileTimeUtc()
-        if (![Prism.Glass.Desktop]::IsOriginalProcess($ownerProcess.Id,$stamp,$Registered.PackageFullName,
-            $Registered.Executable)) { return $null }
-        $main = Get-PrismMain $ownerProcess.Id
-        if ($main -and !$ownerProcess.HasExited) {
-            return @{ Owner = $ownerProcess.Id; Started = $stamp; Handle = $main }
-        }
-    } finally { $ownerProcess.Dispose() }
-}
-
 function Start-PrismRenderer([switch]$CheckSurface) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $nodePath
     $info.Arguments = '"'+(Join-Path $PSScriptRoot 'native-glass.mjs')+'"'
     if ($CheckSurface) { $info.Arguments += ' --check-surface' }
     $info.UseShellExecute = $false
+    $info.EnvironmentVariables.Remove('GPT_PRISM_SCENE_PORT')
+    $info.EnvironmentVariables.Remove('GPT_PRISM_SCENE_URL_SHA256')
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
@@ -175,13 +153,19 @@ function Receive-PrismPageEvent($Renderer, $Receipt) {
     return $line
 }
 
+function Test-PrismSceneListener {
+    return $lease.SceneOwner -and $lease.ScenePort -and
+        [Prism.Glass.Desktop]::OwnsOnlyLoopbackListener($lease.ScenePort, $lease.SceneOwner)
+}
+
 function Enter-PrismRenderer($Commands, $Renderer, $Window, $Binding, [int]$Percent, $Receipt, [switch]$Isolated) {
     $Receipt.Isolated = [bool]$Isolated
     $request = $Binding.Clone()
     $request.transparency = $Percent
     $Renderer.StandardInput.WriteLine(($request | ConvertTo-Json -Compress))
     $first = [Prism.Glass.CommandPipe]::ReadStatusAsync($Renderer.StandardOutput.BaseStream)
-    if (!$first.Wait(20000) -or $first.Result -cnotin 'ready','inactive') { throw 'style' }
+    $deadline = if ($Binding.mix) { 25000 } else { 20000 }
+    if (!$first.Wait($deadline) -or $first.Result -cnotin 'ready','inactive') { throw 'style' }
 
     # Track the renderer independently of manager readiness. Stop or EOF may
     # have arrived while the client was loading, after installation began.
@@ -189,8 +173,10 @@ function Enter-PrismRenderer($Commands, $Renderer, $Window, $Binding, [int]$Perc
     $Receipt.End = [Prism.Glass.CommandPipe]::ReadStatusAsync($Renderer.StandardOutput.BaseStream)
     if ($Receipt.Start -ceq 'inactive') { throw 'style' }
     if ($Commands.Stopped.IsCompleted) { return $false }
-    if ($Isolated) {
+    if ($Isolated -or $Binding.mix) {
         Assert-PrismBinding $Window $Binding
+        if ($Binding.mix -and (!$mixWatcher -or $mixWatcher.HasExited -or (Test-DreamSkinPaused))) { throw 'wallpaper changed' }
+        if ($Binding.mix -clike 'scene:*' -and !(Test-PrismSceneListener)) { throw 'wallpaper changed' }
         if ($Receipt.End.IsCompleted) { throw 'lost' }
         if ($Commands.Stopped.IsCompleted) { return $false }
     }
@@ -205,6 +191,7 @@ function Enter-PrismRenderer($Commands, $Renderer, $Window, $Binding, [int]$Perc
     if ($result -ne 0 -or $Window.Read() -ne 3) { throw 'material' }
     if ($Commands.Stopped.IsCompleted) { return $false }
     Start-PrismPageWatch $Renderer $Receipt $Window.AcrylicReadAt
+    if ($Binding.mix) { return $Commands.MarkMixing({ Send-PrismStatus 'ready' }) }
     return $Commands.MarkReady([bool]$Isolated, { Send-PrismStatus 'ready' })
 }
 
@@ -378,6 +365,8 @@ function Wait-PrismRenderer($Commands, $Renderer, $Receipt, $Window, $Geometry, 
         }
         if (!$Receipt.Probing -and $fullCheck) {
             if (!(Test-PrismSystem)) { return 'unsupported' }
+            if ($Binding.mix -and $mixWatcher.HasExited) { throw 'lost' }
+            if ($Binding.mix -clike 'scene:*' -and !(Test-PrismSceneListener)) { throw 'lost' }
             try { $Geometry = $Window.CheckMaterial($Commands) }
             catch {
                 # Only the original material returning on our pinned window is
@@ -459,7 +448,7 @@ function Wait-PrismResume($Commands, $Window, $Binding) {
 function Invoke-PrismSession($Commands, $Window, $Binding, [int]$Percent, $Session,
                              [switch]$Isolated, [switch]$ConnectOnly) {
     if ($ConnectOnly -and !$Isolated) { throw 'separate window required' }
-    if ($Isolated) { $Window.Pin() }
+    if ($Isolated -or $Binding.mix) { $Window.Pin() }
     $standby = $ConnectOnly
     $retry = $false
     while ($true) {
@@ -541,40 +530,6 @@ function Invoke-PrismSession($Commands, $Window, $Binding, [int]$Percent, $Sessi
         }
         $standby = $true
     }
-}
-
-function Test-PrismProfileAvailable([string]$ProfilePath, [object[]]$Clients, [int]$RestartId = 0, [switch]$BeforeClose) {
-    # The manager pins and verifies the original. Its own Electron children
-    # can carry the same profile argument until it quits. Never exempt them
-    # at activation, or exempt a separate browser process during preflight.
-    $byId = @{}
-    foreach ($entry in $Clients) {
-        $id = [int]$entry.ProcessId
-        if ($id -le 0 -or $byId.ContainsKey($id) -or [string]::IsNullOrWhiteSpace($entry.CommandLine)) { return $false }
-        $byId[$id] = $entry
-    }
-    if ($RestartId -and $byId.ContainsKey($RestartId) -ne [bool]$BeforeClose) { return $false }
-    $owner = $byId[$RestartId]
-    $token = "--user-data-dir=$ProfilePath"
-    foreach ($entry in $Clients) {
-        # Accept either Windows quoting form when *detecting conflicts*.
-        $arguments = $entry.CommandLine -replace '--user-data-dir="', '"--user-data-dir='
-        if (!(Test-DreamSkinCommandLineToken $arguments $token) -and
-            !(Test-DreamSkinCommandLineToken $arguments "$token\")) { continue }
-        if (!$BeforeClose -or !$owner) { return $false }
-        if ($entry.ProcessId -eq $RestartId) { continue }
-        if (!$owner.ExecutablePath -or !(Test-DreamSkinCommandLineToken $owner.CommandLine $token)) { return $false }
-        $node = $entry
-        for ($depth = 0; $node.ProcessId -ne $RestartId; $depth++) {
-            if ($depth -ge 8 -or $node.ExecutablePath -ne $owner.ExecutablePath -or
-                $node.CommandLine -notmatch '(?:^|\s)"?--type=[a-z0-9-]+(?="|\s|$)') { return $false }
-            $parent = $byId[[int]$node.ParentProcessId]
-            if (!$parent -or !$parent.CreationDate -or !$node.CreationDate -or
-                $parent.CreationDate -gt $node.CreationDate) { return $false }
-            $node = $parent
-        }
-    }
-    return $true
 }
 
 function Get-PrismBackgroundOwner([string]$ProfilePath, [object[]]$Clients, [int]$RestartId, $Registered) {
@@ -731,6 +686,7 @@ $worker = $null
 $original = $null
 $journaled = $false
 $lease = $null
+$mixWatcher = $null
 $client = $null
 $isolated = $false
 $browser = $null
@@ -767,10 +723,11 @@ try {
     $install = Get-PrismInstall
     $nodePath = (Get-DreamSkinNodeRuntime).Path
     Ensure-DreamSkinManagedDirectory -Path $root -Root $root
-    if ($ConnectOnly) {
-        # An existing watcher vetoes a new connection without pausing it.
-        $lease = Enter-PrismWallpaperPause -Install $install -NodePath $nodePath -CheckOnly
-    } else {
+    # Only a verified Prism image, video or manager-owned scene is composited.
+    # Keep user pauses untouched and leave the external viewer/full-theme pause and
+    # crash-recovery protocol intact. A connection probe never pauses anything.
+    $lease = Enter-PrismWallpaperPause -Install $install -NodePath $nodePath -CheckOnly -DetectMix:(!$ConnectOnly)
+    if (!$ConnectOnly -and $lease -and !$lease.Mix -and !(Test-DreamSkinPaused)) {
         $token = [guid]::NewGuid().ToString('N')
         Write-DreamSkinUtf8FileAtomically -Path (Join-Path $root 'wallpaper-lease') -ExpectedBytes $null -Content $token
         $journaled = $true
@@ -789,7 +746,12 @@ try {
         $client = Get-Process -Id $owners[0].OwningProcess
         $started = $client.StartTime.ToFileTimeUtc()
         if ($lease.Window.Owner -ne $client.Id -or $lease.Window.Started -ne $started) { throw 'owner changed' }
-        if ($lease.Token) {
+        if ($lease.Mix) {
+            $mixWatcher = Get-Process -Id $lease.WatcherPid -ErrorAction Stop
+            if ($mixWatcher.StartTime.ToUniversalTime().ToString('o') -cne $lease.WatcherStarted -or
+                $mixWatcher.HasExited -or (Test-DreamSkinPaused)) { throw 'wallpaper changed' }
+            Send-PrismStatus 'mixing'
+        } elseif ($lease.Token) {
             Send-PrismStatus 'wallpaper'
             if (!$command.Wait(15000) -or $commands.Take() -cne 'continue') { throw 'cancelled' }
             $command = $commands.Available
@@ -905,6 +867,7 @@ try {
         $latest = Get-PrismPage $port $browser
         if (!$latest -or $binding.page -cne $latest.page -or $window.Handle -ne $handle -or
             $window.Owner -ne $client.Id -or $command.IsCompleted) { throw 'changed' }
+        if ($lease.Mix) { $binding.mix = $lease.Mix }
         $window.PrepareNavigation($binding.port)
         Invoke-PrismSession $commands $window $binding $Transparency $session -Isolated:$isolated -ConnectOnly:$ConnectOnly
         $cancelled = !$session.Connected
@@ -949,6 +912,7 @@ try {
         $clean = $true
     }
     if ($client) { $client.Dispose() }
+    if ($mixWatcher) { $mixWatcher.Dispose() }
     if ($worker) {
         if ($owns) { $worker.ReleaseMutex() }
         $worker.Dispose()

@@ -1,4 +1,20 @@
 
+/* Store 26.1218 draws an opaque plate in front of the body artwork, even
+   when the main element and backing itself are transparent. Keep its edges. */
+html[data-dream-skin="active"][data-codex-os="win32"]
+  [data-app-shell-workspace-row] [data-app-shell-surface-backing]::before {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+/* Store 26.1218 moved the top fade outside the thread scroller and dropped
+   the old layout marker. Only clear the empty overlay preceding the thread.
+   Viewer headers and anchored panels share the same gradient token. */
+html[data-dream-skin="active"][data-codex-os="win32"]
+  main[data-app-shell-main-surface] div[data-app-shell-fade="true"][aria-hidden="true"].pointer-events-none.absolute.inset-x-0.top-0:empty:has(~ div .thread-scroll-container) {
+  background-image: none !important;
+}
+
 /* Windows 26.930 application-menu chrome already overlays the painted main.
    The macOS titlebar extension instead paints at y=0, doubling the Windows
    menu scrim and ending mid-header. Keep only the existing native surfaces.

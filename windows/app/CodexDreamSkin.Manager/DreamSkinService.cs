@@ -10,6 +10,7 @@ internal sealed class DreamSkinService : IDisposable
   private readonly RuntimeProvisioner _runtime;
   private readonly PowerShellRunner _runner;
   private readonly GlassPreferences _glassPreferences;
+  private readonly LiveWallpaperPreview _livePreview;
   private int _glassTransparency;
   private readonly SemaphoreSlim _wallpaperChange = new(1, 1);
   private SceneStreamHost? _sceneStream;
@@ -25,6 +26,7 @@ internal sealed class DreamSkinService : IDisposable
     _runtime = runtime;
     _runner = new PowerShellRunner(runtime);
     _glassPreferences = new GlassPreferences(runtime);
+    _livePreview = new LiveWallpaperPreview(runtime);
     _glassTransparency = _glassPreferences.InitialTransparency;
   }
 
@@ -36,6 +38,26 @@ internal sealed class DreamSkinService : IDisposable
     if (percent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(percent));
     if (Interlocked.Exchange(ref _glassTransparency, percent) != percent)
       _glass?.RequestPreview();
+  }
+
+  public bool MixingWallpaper => _glass?.Mixing == true;
+  public bool WallpaperPreviewConnected => _livePreview.Connected;
+
+  public void PreviewWallpaper(int? reveal, int? panel)
+  {
+    if (reveal is < 0 or > 100 || panel is < 0 or > 100) throw new ArgumentOutOfRangeException();
+    if (_disposed || _exiting || _lastGlassState == GlassState.Unconfirmed) return;
+    // A native session exclusively owns the preview channel, even while it
+    // is being established or restored. Never start a competing renderer.
+    if (_glass is { } glass) glass.RequestMixPreview(reveal, panel);
+    else _livePreview.Update(reveal, panel);
+  }
+
+  public void ClearWallpaperPreview()
+  {
+    if (_disposed) return;
+    _glass?.RequestMixPreview(null, null);
+    _livePreview.Clear();
   }
 
   public void SaveGlassTransparency() => SaveGlassTransparency(GlassTransparency);
@@ -94,9 +116,11 @@ internal sealed class DreamSkinService : IDisposable
   private GlassController StartGlassSession(bool allowSeparateWindow, bool connectOnly = false,
     RestartWindow? restart = null, CancellationToken restartCancellation = default)
   {
+    _livePreview.Clear();
     var session = new GlassController(_runtime, PauseGlassSceneAsync, NotifyGlassChanged,
       transparency: () => GlassTransparency, allowSeparateWindow: allowSeparateWindow, connectOnly: connectOnly,
-      restart: restart, restartCancellation: restartCancellation);
+      restart: restart, restartCancellation: restartCancellation,
+      ownedStream: connectOnly ? null : _sceneStream?.OwnedStream);
     _glass = session;
     _ = ObserveGlassAsync(session);
     NotifyGlassChanged();
@@ -221,7 +245,8 @@ internal sealed class DreamSkinService : IDisposable
     // Modal editors and initial scene restoration use the same transaction
     // lock. Drain any write already in progress before disposing its runner.
     await _wallpaperChange.WaitAsync().ConfigureAwait(false);
-    _wallpaperChange.Release();
+    try { await StopSceneStreamAsync().ConfigureAwait(false); }
+    finally { _wallpaperChange.Release(); }
   }
 
   public async Task DisableGlassAsync(CancellationToken cancellationToken = default)
@@ -336,8 +361,10 @@ internal sealed class DreamSkinService : IDisposable
   }
 
   public Task StartAsync(CancellationToken cancellationToken = default) =>
-    RunWallpaperChangeAsync(async () =>
+    RunMediaChangeAsync(async _ =>
     {
+      if (_sceneStream == null && GetStatus().MediaKind == WallpaperKind.Scene)
+        await RefreshActiveSceneStreamAsync(cancellationToken);
       await StartCoreAsync(cancellationToken);
       return true;
     }, cancellationToken);
@@ -345,14 +372,13 @@ internal sealed class DreamSkinService : IDisposable
   private async Task StartCoreAsync(CancellationToken cancellationToken)
   {
     if (_exiting) throw new OperationCanceledException();
-    var arguments = new List<string> { "-Port", "9335" };
+    var arguments = new List<string> { "-PrismWindow" };
     var status = GetStatus();
     if (!status.WatcherRunning && status.CodexRunning)
     {
       await ConfirmRestartAsync(
-        ManagerLanguage.Text("Codex 需要重启一次以启用动态壁纸，未保存的输入可能丢失。现在重启吗？", "Codex must restart once to enable dynamic wallpapers. Unsaved input may be lost. Restart now?"),
+        ManagerLanguage.Text("将在 Prism 独立窗口中启用动态壁纸，保留普通 ChatGPT 窗口。是否继续？", "Enable the wallpaper in the separate Prism window and leave regular ChatGPT windows open?"),
         ManagerLanguage.Text("已取消启动；Codex 未发生更改。", "Startup cancelled. Codex was not changed."), cancellationToken);
-      arguments.Add("-RestartExisting");
     }
     if (_exiting) throw new OperationCanceledException();
     var result = await _runner.RunScriptAsync(
@@ -436,6 +462,11 @@ internal sealed class DreamSkinService : IDisposable
     byte[] bytes;
     try
     {
+      // A paused scene must stay idle across manager upgrades. Explicit
+      // Resume creates a new private stream before lifting the marker.
+      var paused = Path.Combine(_runtime.StateRoot, "paused");
+      _runtime.CheckStatePath(paused);
+      if (File.Exists(paused)) return true;
       bytes = ReadStateFile(ActiveThemePath, MaxActiveThemeBytes);
     }
     catch (FileNotFoundException) { return true; }
@@ -479,16 +510,18 @@ internal sealed class DreamSkinService : IDisposable
     ApplyWallpaperCoreAsync(path, framing, cancellationToken);
 
   private async Task ApplyWallpaperCoreAsync(
-    string path, WallpaperFraming? framing, CancellationToken cancellationToken, string? framingSourcePath = null)
+    string path, WallpaperFraming? framing, CancellationToken cancellationToken, string? framingSourcePath = null,
+    bool fallbackMix = false)
   {
     if (!File.Exists(path) || !WallpaperCatalog.IsSupported(path))
     {
       throw new InvalidOperationException(ManagerLanguage.Text("请选择有效的 PNG、JPEG、WebP、MP4 或 WebM 文件。", "Select a valid PNG, JPEG, WebP, MP4, or WebM file."));
     }
 
-    await RunWallpaperChangeAsync(async () =>
+    await RunMediaChangeAsync(async mix =>
     {
       var arguments = new List<string> { "-Action", "SetWallpaper", "-Path", path };
+      if (mix) arguments.Add("-MixDefault");
       if (framingSourcePath is not null)
       {
         arguments.AddRange(new[] { "-FramingSourcePath", framingSourcePath });
@@ -500,7 +533,7 @@ internal sealed class DreamSkinService : IDisposable
         await StartCoreAsync(cancellationToken);
       }
       return result;
-    }, cancellationToken);
+    }, cancellationToken, fallbackMix: fallbackMix);
   }
 
   public async Task<IReadOnlyList<WallpaperEngineItem>> ListWallpaperEngineAsync(
@@ -533,21 +566,22 @@ internal sealed class DreamSkinService : IDisposable
     {
       throw new ArgumentException(ManagerLanguage.Text("Wallpaper Engine 媒体路径不能为空。", "The Wallpaper Engine media path cannot be empty."), nameof(mediaPath));
     }
-    return await RunWallpaperChangeAsync(async () =>
+    return await RunMediaChangeAsync(async mix =>
     {
       var operation = ManagerLanguage.Text("应用 Wallpaper Engine 本地壁纸", "Apply the local Wallpaper Engine wallpaper");
       ProcessResult result;
+      string[] options = mix ? ["-MixDefault"] : [];
       if (string.Equals(Path.GetFileName(mediaPath), "scene.pkg", StringComparison.OrdinalIgnoreCase))
       {
         var scenePath = await ResolveScenePathAsync(new[] { "-Path", mediaPath }, cancellationToken)
           ?? throw new InvalidOperationException(ManagerLanguage.Text("未找到 Wallpaper Engine 场景源。", "The Wallpaper Engine scene source could not be found."));
         result = await ApplySceneStreamAsync(
-          scenePath, WithFraming(new[] { "-Action", "UseSceneStream" }, framing), operation, cancellationToken);
+          scenePath, WithFraming(["-Action", "UseSceneStream", .. options], framing), operation, cancellationToken);
       }
       else
       {
         result = await ApplyNonSceneCommandAsync(
-          WithFraming(new[] { "-Action", "UseWallpaperEngine", "-Path", mediaPath }, framing), operation, cancellationToken);
+          WithFraming(["-Action", "UseWallpaperEngine", "-Path", mediaPath, .. options], framing), operation, cancellationToken);
       }
       var theme = ParseThemeResult(result.StandardOutput);
       if (!GetStatus().WatcherRunning)
@@ -561,19 +595,11 @@ internal sealed class DreamSkinService : IDisposable
   // Falls back to the scene's static preview image after the live stream path
   // failed; keeps the desktop usable instead of leaving a dead stream theme.
   public Task ApplyWallpaperEngineSceneFallbackAsync(
-    string mediaPath, Exception origin, CancellationToken cancellationToken = default) =>
-    ApplyWallpaperEngineSceneFallbackCoreAsync(mediaPath, origin, null, cancellationToken);
-
-  public Task ApplyWallpaperEngineSceneFallbackAsync(
-    string mediaPath, Exception origin, WallpaperFraming framing, CancellationToken cancellationToken = default) =>
-    ApplyWallpaperEngineSceneFallbackCoreAsync(mediaPath, origin, framing, cancellationToken);
-
-  private Task ApplyWallpaperEngineSceneFallbackCoreAsync(
-    string mediaPath, Exception origin, WallpaperFraming? framing, CancellationToken cancellationToken)
+    string mediaPath, Exception origin, bool fallbackMix, CancellationToken cancellationToken)
   {
     var previewPath = FindWallpaperEngineScenePreview(mediaPath)
       ?? throw new InvalidOperationException(ManagerLanguage.Text($"{origin.Message}；也未找到可回退的静态预览图。", $"{origin.Message} A fallback preview image could not be found."), origin);
-    return ApplyWallpaperCoreAsync(previewPath, framing, cancellationToken, mediaPath);
+    return ApplyWallpaperCoreAsync(previewPath, null, cancellationToken, mediaPath, fallbackMix);
   }
 
   public Task<Bitmap> CaptureScenePreviewAsync(string scenePath, CancellationToken cancellationToken) =>
@@ -651,7 +677,7 @@ internal sealed class DreamSkinService : IDisposable
     {
       throw new ArgumentException(ManagerLanguage.Text("主题标识不能为空。", "The theme identifier cannot be empty."), nameof(themeId));
     }
-    return await RunWallpaperChangeAsync(async () =>
+    return await RunMediaChangeAsync(async _ =>
     {
       var operation = ManagerLanguage.Text("应用已保存主题", "Apply the saved theme");
       var selection = new[] { "-ThemeId", themeId };
@@ -894,7 +920,7 @@ internal sealed class DreamSkinService : IDisposable
       await DisableGlassAsync(cancellationToken);
       return;
     }
-    await RunWallpaperChangeAsync(async () =>
+    await RunMediaChangeAsync(async _ =>
     {
       if (!paused && await RefreshActiveSceneStreamAsync(cancellationToken) && !GetStatus().WatcherRunning)
       {
@@ -919,19 +945,19 @@ internal sealed class DreamSkinService : IDisposable
     await RunWallpaperChangeAsync(async () =>
     {
       var onlyGlass = scoped || RestoreGlassOnly;
+      _livePreview.Clear();
       await StopGlassAsync(cancellationToken);
       if (_lastGlassState == GlassState.Unconfirmed)
         throw new InvalidOperationException(UnconfirmedMessage);
       if (onlyGlass) return true;
       cancellationToken.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
-      var arguments = new List<string> { "-Port", "9335", "-RestoreBaseTheme" };
-      if (GetStatus().CodexRunning)
+      var arguments = new List<string> { "-PrismWindow" };
+      if (File.Exists(Path.Combine(_runtime.StateRoot, "state.json")))
       {
         await ConfirmRestartAsync(
-          ManagerLanguage.Text("恢复官方外观将关闭 Codex、移除动态壁纸，然后重新打开官方应用。是否继续？", "Restoring the official appearance will close Codex, remove the wallpaper, and reopen the official app. Continue?"),
+          ManagerLanguage.Text("将移除动态壁纸并关闭 Prism 管理的壁纸窗口。请先保存未发送的输入。普通窗口会保留。是否继续？", "Remove the wallpaper and close its managed window? Save unsent input first. Regular windows will stay open."),
           ManagerLanguage.Text("已取消恢复；Codex 未发生更改。", "Restore cancelled. Codex was not changed."), cancellationToken);
-        arguments.Add("-ForceRestart");
       }
       var result = await _runner.RunScriptAsync(
         _runtime.RestoreScript,
@@ -954,11 +980,13 @@ internal sealed class DreamSkinService : IDisposable
           !state.TryGetProperty("injectorPid", out var id) || !id.TryGetInt32(out var pid) || pid <= 0)
         return false;
       using var process = Process.GetProcessById(pid);
-      return !process.HasExited &&
+      var running = !process.HasExited &&
         process.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase) &&
         System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
           .GetActiveTcpListeners()
           .Any(endpoint => endpoint.Port == cdpPort && System.Net.IPAddress.IsLoopback(endpoint.Address));
+      if (running && !_disposed && !_exiting && _glass == null) _livePreview.Bind(state, process);
+      return running;
     }
     catch
     {
@@ -1041,21 +1069,32 @@ internal sealed class DreamSkinService : IDisposable
     }
     _disposed = true;
     _glass?.RequestStop();
+    _livePreview.Dispose();
     _pendingSceneStream?.Dispose();
     _pendingSceneStream = null;
     _sceneStream?.Dispose();
     _sceneStream = null;
   }
 
-  private async Task<T> RunWallpaperChangeAsync<T>(
-    Func<Task<T>> change, CancellationToken cancellationToken, bool keepGlass = false)
+  private Task<T> RunWallpaperChangeAsync<T>(
+    Func<Task<T>> change, CancellationToken cancellationToken, bool keepGlass = false) =>
+    RunMediaChangeAsync(_ => change(), cancellationToken, keepGlass, resumeGlass: false);
+
+  private async Task<T> RunMediaChangeAsync<T>(
+    Func<bool, Task<T>> change, CancellationToken cancellationToken, bool keepGlass = false,
+    bool resumeGlass = true, bool fallbackMix = false)
   {
     await _wallpaperChange.WaitAsync(cancellationToken);
     try
     {
       ObjectDisposedException.ThrowIf(_disposed, this);
       if (_exiting) throw new OperationCanceledException();
-      if (!keepGlass) await StopGlassAsync(cancellationToken);
+      var wasEnabled = resumeGlass && (GlassEnabled || (fallbackMix && _glass == null));
+      if (!keepGlass)
+      {
+        _livePreview.Clear();
+        await StopGlassAsync(cancellationToken);
+      }
       // A timed-out helper can still be recovering the original session.
       // Check under the lock after any stop and before every mutation,
       // including preference writes that normally leave glass running.
@@ -1064,7 +1103,16 @@ internal sealed class DreamSkinService : IDisposable
       cancellationToken.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
       if (_exiting) throw new OperationCanceledException();
-      return await change();
+      var result = await change(wasEnabled);
+      // A new file or scene replaces the installation token. Reacquire the
+      // verified watcher, including when resuming from glass alone. A manual
+      // pause stays in place and the worker applies glass without a mix.
+      if (wasEnabled && !_disposed && !_exiting && !cancellationToken.IsCancellationRequested &&
+          _glass == null && GetStatus() is { WatcherRunning: true } status &&
+          (status.Paused || status.MediaKind is WallpaperKind.Image or WallpaperKind.Video ||
+            (status.MediaKind == WallpaperKind.Scene && _sceneStream?.OwnedStream != null)))
+        StartGlassSession(allowSeparateWindow: false);
+      return result;
     }
     finally
     {

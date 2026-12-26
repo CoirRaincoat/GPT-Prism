@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -6,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  connectPreview,
   isOpacityOnlyThemeChange,
   loadPayload,
   setOpacityOnSession,
@@ -365,6 +367,46 @@ try {
   assert.equal(isOpacityOnlyThemeChange(previousTheme, opacityTheme), true);
   opacityTheme.theme.media.playbackRate = 1.25;
   assert.equal(isOpacityOnlyThemeChange(previousTheme, opacityTheme), false);
+  const original = { ...previousTheme, mediaStamp: "original",
+    theme: { ...previousTheme.theme, ui: "wallpaper-only", artKey: "before" } };
+  const adjusted = structuredClone(original);
+  adjusted.theme.artKey = "after";
+  adjusted.theme.userTransparency = 41;
+  assert.equal(isOpacityOnlyThemeChange(original, adjusted), true);
+  adjusted.theme.media.opacity = 0;
+  assert.equal(isOpacityOnlyThemeChange(original, adjusted), true);
+  assert.equal(isOpacityOnlyThemeChange(original, { ...adjusted, mediaStamp: "replacement" }), false);
+  assert.equal(isOpacityOnlyThemeChange(original, { ...adjusted, safeCss: "different" }), false);
+  const channel = new EventEmitter();
+  channel.destroy = () => channel.emit("close");
+  const samples = [];
+  const target = { async evaluate(text) { samples.push(text); } };
+  const idle = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(connectPreview("../", () => target), null);
+  const preview = connectPreview("a".repeat(32), () => target, () => channel);
+  try {
+    channel.emit("data", Buffer.from([0, 30]));
+    assert.equal(samples.length, 0);
+    channel.emit("data", Buffer.from([255, 0, 31, 0, 0, 55, 80]));
+    await idle();
+    assert.equal(samples.length, 2);
+    assert.match(samples[1], /0\.55, "wallpaper"/);
+    assert.match(samples[1], /0\.8, "wallpaper"/);
+    channel.emit("data", Buffer.from([1, 255, 255]));
+    const handoff = preview.checkpoint();
+    channel.emit("data", Buffer.from([0, 0, 100]));
+    handoff();
+    await idle();
+    assert.equal(samples.length, 3);
+    channel.emit("data", Buffer.from([1, 255, 255]));
+    preview.checkpoint()();
+    await idle();
+    assert.equal(samples.length, 4);
+    assert.match(samples[3], /null, "wallpaper"/);
+    channel.emit("data", Buffer.from([0, 129, 255]));
+    await idle();
+    assert.equal(samples.length, 4);
+  } finally { preview.close(); }
 
   const invalidDirectory = path.join(temporary, "invalid");
   await fs.mkdir(invalidDirectory);

@@ -98,7 +98,32 @@ internal static class ScenePreviewTests
       var project = Directory.CreateDirectory(Path.Combine(steam, "workshop", "content", "431960", "12345"));
       Directory.CreateDirectory(Path.Combine(steam, "common", "wallpaper_engine", "assets", "shaders"));
       var scene = Path.Combine(project.FullName, "scene.pkg");
+      var metadata = Path.Combine(project.FullName, "project.json");
+      File.WriteAllBytes(scene, "\x08\0\0\0PKGV0001"u8.ToArray());
+      File.WriteAllText(metadata, """{"type":"Scene","file":"scene.json"}""");
+      WallpaperSceneWindow.ValidateProject(scene);
+      Check(Directory.Exists(SceneStreamHost.ValidateScenePath(scene)), "Only the sibling Steam installation supplies scene assets");
+      static bool Rejected(string file)
+      {
+        try { WallpaperSceneWindow.ValidateProject(file); return false; }
+        catch (InvalidDataException) { return true; }
+      }
+      var rejected = 0;
+      foreach (var invalid in new[]
+      {
+        """{"type":"web","file":"scene.json"}""",
+        """{"type":"scene","file":"../scene.json"}""",
+        """{"type":"application","type":"scene","file":"scene.json"}""",
+        """{"type":"scene","file":"scene.json","FILE":"index.html"}"""
+      })
+      {
+        File.WriteAllText(metadata, invalid);
+        if (Rejected(scene)) rejected++;
+      }
+      Check(rejected == 4, "Web, application, traversal and ambiguous scene projects are rejected");
+      File.WriteAllText(metadata, """{"type":"scene","file":"scene.pkg"}""");
       File.WriteAllText(scene, "fixture");
+      Check(Rejected(scene), "Scene renderer checks the package header");
       var activeTheme = Path.Combine(fixture.FullName, "active-theme.txt");
       File.WriteAllText(activeTheme, "original");
 

@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Text.Json;
 
 namespace CodexDreamSkin.Manager;
@@ -11,30 +12,71 @@ internal static class SceneStreamResolution
   private const int MaxEntryNameBytes = 1024;
   private const int MaxSceneJsonBytes = 4 * 1024 * 1024;
 
-  public static string ForPackage(string packagePath)
+  internal static (int Width, int Height)? CanvasForPackage(string packagePath)
   {
     try
     {
       using var package = File.OpenRead(packagePath);
-      if (ReadCanvas(package) is not { } canvas || (long)canvas.Width * 9 == (long)canvas.Height * 16)
-      {
-        return DefaultResolution;
-      }
-
-      var portrait = canvas.Height > canvas.Width;
-      var maxWidth = portrait ? ShortEdge : LongEdge;
-      var maxHeight = portrait ? LongEdge : ShortEdge;
-      var scale = Math.Min(1d, Math.Min((double)maxWidth / canvas.Width, (double)maxHeight / canvas.Height));
-
-      // The H.264 encoder requires even dimensions; round to the nearest even pixel.
-      var width = Math.Max(2, 2 * (int)Math.Round(canvas.Width * scale / 2));
-      var height = Math.Max(2, 2 * (int)Math.Round(canvas.Height * scale / 2));
-      return FormattableString.Invariant($"{width}x{height}");
+      return ReadCanvas(package);
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
     {
+      return null;
+    }
+  }
+
+  // A projection describes the scene's coordinates, not the pixel count of
+  // a raster image. Ask Wallpaper Engine to render at display resolution
+  // directly. Fit the cover crop on the largest connected display so moving
+  // the client to another monitor does not require restarting a live stream.
+  internal static IEnumerable<Size> StreamSizes((int Width, int Height)? canvas, IEnumerable<Size> displays)
+  {
+    var (width, height) = canvas ?? (16, 9);
+    // Even the smallest tier must have room for at least one macroblock.
+    if (Math.Min(width, height) <= 0 || Math.Max(width, height) > (long)Math.Min(width, height) * LongEdge / 16)
+      (width, height) = (16, 9);
+    var longer = Math.Max(width, height);
+    var shorter = Math.Min(width, height);
+    double demand = 0;
+    foreach (var display in displays)
+    {
+      if (display.Width <= 0 || display.Height <= 0) continue;
+      demand = Math.Max(demand, Math.Max((double)display.Width / width, (double)display.Height / height));
+    }
+    var previous = Size.Empty;
+    foreach (var limit in new[] { 2560, 1920, LongEdge })
+    {
+      var scale = Math.Min((double)limit / longer, (double)(limit * 9 / 16) / shorter);
+      if (demand > 0) scale = Math.Min(demand, scale);
+      else if (limit != LongEdge) continue;
+      // Round to the nearest even pixel for NV12. Avoid repeated negotiation
+      // when a display already fits a lower tier.
+      var size = new Size(Math.Max(16, 2 * (int)Math.Round(width * scale / 2)),
+        Math.Max(16, 2 * (int)Math.Round(height * scale / 2)));
+      if (size == previous) continue;
+      previous = size;
+      yield return size;
+    }
+  }
+
+  // Keep the external SceneViewer and framing preview on their original
+  // size contract. The built-in player needs the unrounded projection above.
+  public static string ForPackage(string packagePath)
+  {
+    if (CanvasForPackage(packagePath) is not { } canvas || (long)canvas.Width * 9 == (long)canvas.Height * 16)
+    {
       return DefaultResolution;
     }
+
+    var portrait = canvas.Height > canvas.Width;
+    var maxWidth = portrait ? ShortEdge : LongEdge;
+    var maxHeight = portrait ? LongEdge : ShortEdge;
+    var scale = Math.Min(1d, Math.Min((double)maxWidth / canvas.Width, (double)maxHeight / canvas.Height));
+
+    // The H.264 encoder requires even dimensions; round to the nearest even pixel.
+    var width = Math.Max(2, 2 * (int)Math.Round(canvas.Width * scale / 2));
+    var height = Math.Max(2, 2 * (int)Math.Round(canvas.Height * scale / 2));
+    return FormattableString.Invariant($"{width}x{height}");
   }
 
   private static (int Width, int Height)? ReadCanvas(Stream package)

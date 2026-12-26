@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import vm from "node:vm";
 import { glassExpressions, runGlass } from "../scripts/native-glass.mjs";
+
+// The static appearance rules precede the two slider-controlled tints.
+const backingTint = 10;
+const threadFadeRule = 'main[data-app-shell-main-surface] div[data-app-shell-fade="true"][aria-hidden="true"].pointer-events-none.absolute.inset-x-0.top-0:empty:has(~ div .thread-scroll-container) { background-image: none !important; }';
+const rootTint = backingTint + 1;
 
 // Synthetic renderer and loopback transport. No official client, conversation
 // or screen content is involved. Numeric DWM measurements are separate.
@@ -81,7 +87,10 @@ function renderer(liveChallenges = false) {
       if (selector.includes("data-app-shell-main-surface") && !selector.includes("ComposerLayoutRoot") &&
           !selector.includes("data-thread-scroll-footer")) return flags.noMain ? [] : active().filter(page => page.backing).map(main);
       if (flags.noComposer) return [];
-      const layer = (part) => ({ part, checkVisibility: () => part !== "hidden", closest: () => null });
+      const layer = (part) => ({
+        part, checkVisibility: () => part !== "hidden", closest: () => null,
+        matches: selector => part === "card" && selector.includes("ComposerLayoutRoot"),
+      });
       if (selector.includes(":has(> [data-thread-scroll-footer])")) return [layer("bar")];
       assert.match(selector, /ComposerLayoutRoot/);
       assert.match(selector, /data-composer-input/);
@@ -105,7 +114,10 @@ function renderer(liveChallenges = false) {
     window, document, location, URLSearchParams,
     performance: { now: () => clock },
     setTimeout(listener, ms) {
-      const id = liveChallenges && ms === 96 ? setTimeout(listener, ms) : listener;
+      const id = liveChallenges && [96, 450].includes(ms) ? setTimeout(() => {
+        timers.delete(id);
+        listener();
+      }, ms) : listener;
       timers.set(id, ms);
       return id;
     },
@@ -118,8 +130,20 @@ function renderer(liveChallenges = false) {
       const active = sheet && !sheet.disabled && !flags.blocked;
       if (!active) return { backgroundColor: (node.backing && flags.clearBacking) ?
         "rgba(0, 0, 0, 0)" : flags.theme ?? "oklab(0.209 -0.0005 -0.0021)" };
+      if (flags.mix && (node === document.body || node === flags.media)) {
+        const layer = pseudo || node === flags.media;
+        const expected = flags.animated ? "::after" : "::before";
+        return {
+          opacity: flags.mix.blockOpacity ? "1" : String(flags.mix.reveal),
+          position: "fixed", pointerEvents: "none",
+          backgroundColor: "rgba(0, 0, 0, 0)",
+          backgroundImage: layer && pseudo === expected ? html.style.getPropertyValue("--dream-skin-art") :
+            !layer && flags.bodyArt ? "url(covered)" : "none",
+          content: '""',
+        };
+      }
       if (node.part) {
-        const blocked = node.part === "hidden" || flags[node.part + (pseudo ?? "")];
+        const blocked = node.part === "hidden" || flags[node.part + (pseudo ?? "")] || (node.part === "card" && flags.mix?.panel === 0);
         return { content: '""', backgroundImage: flags[node.part + (pseudo ?? "") + "Image"] ? "linear-gradient(black,white)" : "none",
           backgroundColor: blocked ? "rgb(53, 54, 56)" : node.part === "card" ? "oklab(0.333 0 0 / 0.32)" : "rgba(0, 0, 0, 0)" };
       }
@@ -130,10 +154,13 @@ function renderer(liveChallenges = false) {
           backgroundColor: flags.solid || node.solid ? "rgb(23, 24, 25)" : "rgba(0, 0, 0, 0)" };
       }
       if (node.opaque) return { backgroundColor: "rgb(23, 24, 25)" };
-      const tint = node.backing ? sheet.rules[4] : node === html && !flags.blockRoot ? sheet.rules[5] : null;
-      if (!tint) return { backgroundColor: "rgba(0, 0, 0, 0)" };
-      const alpha = Number(tint.match(/ ([\d.]+)%, transparent\)/)[1]) / 100;
-      return { backgroundColor: alpha === 1 ? "rgb(26, 27, 38)" : `oklab(0.209 0 0 / ${alpha})` };
+      const offset = flags.mix?.type === "image" ? 1 : 0;
+      const tint = node.backing ? sheet.rules[backingTint + offset] : node === html && !flags.blockRoot ? sheet.rules[rootTint + offset] : null;
+      const alpha = tint ? Number(tint.match(/ ([\d.]+)%, transparent\)/)[1]) / 100 : 0;
+      return {
+        backgroundColor: alpha === 1 ? "rgb(26, 27, 38)" : `oklab(0.209 0 0 / ${alpha})`,
+        getPropertyValue(name) { return name === "--ds-card-alpha" ? String(1 - flags.mix.panel) : ""; },
+      };
     },
     CSS: { supports: () => !flags.unsupported },
     CSSStyleSheet: class {
@@ -246,8 +273,9 @@ test("thread paints one backing, exposes the composer and bubbles, preserves con
   const s = glassExpressions();
   assert.equal(f.evaluate(s.install), true);
   const sheet = f.document.adoptedStyleSheets[1];
-  assert.equal(sheet.rules.length, 5);
-  const [clear, plates, composer, bubble, tint] = sheet.rules;
+  assert.equal(sheet.rules.length, rootTint);
+  const [clear, plates, composer, bubble, writingPlate, writingHeader, writingCode, , , fade, tint] = sheet.rules;
+  assert.equal(fade, 'html[data-codex-os="win32"]:not([data-dream-skin]) ' + threadFadeRule);
   assert.match(clear, /data-app-shell-main-surface/);
   assert.match(clear, /:not\(\[data-app-shell-frame\], \[data-app-shell-surface-backing\]/);
   assert.match(clear, /ComposerLayoutBody/);
@@ -262,11 +290,17 @@ test("thread paints one backing, exposes the composer and bubbles, preserves con
   assert.ok(clear.includes("div[data-composer-trailing-controls]):not(:is(dialog,"));
   assert.match(composer, /ComposerLayoutRoot.*--color-background-composer.*32%/);
   assert.match(bubble, /\.thread-scroll-container div\.bg-user-message.*--color-background-user-message.*46%/);
-  for (const rule of [composer, bubble, plates]) {
+  for (const [rule, percent] of [[writingPlate, 68], [writingHeader, 88]]) {
+    assert.match(rule, /\.thread-scroll-container div\[data-oai-writing-block-surface\] >/);
+    assert.ok(rule.includes("background-color: color-mix(in srgb, var(--oai-wb-surface-primary, Canvas) " + percent + "%, transparent) !important;"));
+  }
+  assert.match(writingPlate, /> div\.absolute\.inset-0\.pointer-events-none:first-child:empty:not\(:is\(dialog,/);
+  assert.match(writingHeader, /> div\.relative > header\.sticky:not\(:is\(dialog,/);
+  for (const rule of [composer, bubble, writingPlate, writingHeader, writingCode, plates]) {
     assert.match(rule, /:not\(:is\(dialog, .*button/);
     assert.match(rule, /:not\(\[data-dream-skin\]\)/);
   }
-  for (const rule of [clear, composer, bubble, tint]) {
+  for (const rule of [clear, composer, bubble, writingPlate, writingHeader, writingCode, tint]) {
     assert.match(rule.slice(rule.indexOf("{")), /^\{ background-color: [^;{}]+ !important; \}$/);
   }
   assert.equal(f.evaluate(s.renew), true);
@@ -281,7 +315,7 @@ test("follow theme changes, and never report applied for an ineffective rule", (
   assert.equal(f.evaluate(s.install), true);
   f.flags.theme = "rgb(26, 27, 38)";
   f.listeners.get("mutation")();
-  assert.match(f.document.adoptedStyleSheets[1].rules[4], /rgb\(26, 27, 38\) 25%/);
+  assert.match(f.document.adoptedStyleSheets[1].rules[backingTint], /rgb\(26, 27, 38\) 25%/);
   f.flags.blocked = true;
   assert.equal(f.evaluate(s.renew), false);
   f.clean();
@@ -312,7 +346,7 @@ test("an opaque backing pseudo-element or composer cannot report success, missin
 
 function transmittance(sheet) {
   const transmission = (rule) => rule ? 1 - Number(rule.match(/ ([\d.]+)%, transparent\)/)[1]) / 100 : 1;
-  return transmission(sheet.rules[4]) * transmission(sheet.rules[5]);
+  return transmission(sheet.rules[backingTint]) * transmission(sheet.rules[rootTint]);
 }
 
 test("0..100 scales the host tint without changing the measured 75% frame or control styles", () => {
@@ -325,12 +359,12 @@ test("0..100 scales the host tint without changing the measured 75% frame or con
     assert.equal(f.evaluate(s.reveal(percent)), true);
     assert.equal(f.document.adoptedStyleSheets.length, 2);
     assert.equal(f.document.adoptedStyleSheets[1], sheet);
-    assert.equal(sheet.rules.length, percent < 75 ? 6 : 5);
-    assert.deepEqual(sheet.rules.slice(0, 4), original.slice(0, 4));
+    assert.equal(sheet.rules.length, percent < 75 ? rootTint + 1 : rootTint);
+    assert.deepEqual(sheet.rules.slice(0, backingTint), original.slice(0, backingTint));
     assert.ok(Math.abs(transmittance(sheet) - percent / 100) < 1e-6);
-    if (percent <= 75) assert.equal(sheet.rules[4], original[4]);
-    if (percent < 75) assert.match(sheet.rules[5], /^html\[data-codex-os="win32"\]:not\(\[data-dream-skin\]\) \{/);
-    for (const rule of sheet.rules.slice(4))
+    if (percent <= 75) assert.equal(sheet.rules[backingTint], original[backingTint]);
+    if (percent < 75) assert.match(sheet.rules[rootTint], /^html\[data-codex-os="win32"\]:not\(\[data-dream-skin\]\) \{/);
+    for (const rule of sheet.rules.slice(backingTint))
       assert.match(rule.slice(rule.indexOf("{")), /^\{ background-color: color-mix\(in oklab, [^;{}]+ !important; \}$/);
     assert.deepEqual([...f.listeners.keys()].sort(),
       ["activation", "blur", "click", "message", "mutation", "pagehide", "pointercancel", "pointerdown"]);
@@ -376,7 +410,7 @@ test("tint updates keep the selected percentage across host theme changes withou
     assert.equal(f.evaluate(s.reveal(percent)), true);
     f.flags.theme = `rgb(26, 27, ${percent})`;
     f.listeners.get("mutation")();
-    for (const rule of sheet.rules.slice(4)) {
+    for (const rule of sheet.rules.slice(backingTint)) {
       assert.ok(rule.includes(f.flags.theme));
       assert.equal(rule.match(/color-mix/g).length, 1);
     }
@@ -395,10 +429,10 @@ test("a transparent backing uses the original opaque main color across theme cha
   assert.equal(f.evaluate(s.preflight), true);
   assert.equal(f.evaluate(s.install), true);
   const sheet = f.document.adoptedStyleSheets[1];
-  assert.ok(sheet.rules.slice(4).every((rule) => rule.includes(f.flags.theme)));
+  assert.ok(sheet.rules.slice(backingTint).every((rule) => rule.includes(f.flags.theme)));
   f.flags.theme = "oklab(0.21 -0.01 -0.02)";
   f.listeners.get("mutation")();
-  assert.ok(sheet.rules.slice(4).every((rule) => rule.includes(f.flags.theme)));
+  assert.ok(sheet.rules.slice(backingTint).every((rule) => rule.includes(f.flags.theme)));
   f.flags.theme = "oklab(0.21 -0.01 -0.02 / 0.45)";
   f.listeners.get("mutation")();
   f.clean();
@@ -445,6 +479,321 @@ test("decline non-client pages, pets, logins, conflicting wallpaper and unrecogn
     const s = glassExpressions();
     if (!f.flags.unsupported && !f.flags.observeError) assert.equal(f.evaluate(s.preflight), false);
     assert.equal(f.evaluate(s.install), false);
+    f.clean();
+  }
+});
+
+function attachWallpaper(f, type) {
+  const { document, flags, window } = f;
+  const html = document.documentElement;
+  const values = flags.mix = { type, saved: 0.6, reveal: 0.6, panel: 0.25, updates: [] };
+  flags.wallpaper = true;
+  html.getAttribute = key => ({
+    "data-codex-os": "win32", "data-dream-skin": "active", "data-dream-ui": "wallpaper-only",
+    "data-dream-animation": flags.animated ? "aurora" : null,
+  })[key];
+  html.style = { getPropertyValue: name => ({
+    "--dream-skin-art": 'url("blob:local-test-art")',
+    "--dream-wallpaper-reveal": values.reveal.toFixed(2),
+  })[name] };
+  document.body = {};
+  document.getElementById = id => id === "codex-dream-skin-media" ? flags.media : null;
+  if (type === "video") flags.media = { tagName: "VIDEO", parentElement: document.body, src: "blob:local-test-video" };
+  window.__CODEX_DREAM_SKIN_STYLE_SHEETS__ = new Set([f.original]);
+  window.__CODEX_DREAM_SKIN_STATE__ = {
+    ui: "wallpaper-only", config: { mediaType: type, transport: "video" }, installToken: {},
+    styleMode: "adopted", styleSheet: f.original, mediaUrl: flags.media?.src, artUrl: "blob:local-test-art",
+    previewWallpaperReveal(value) {
+      values.reveal = value ?? values.saved;
+      values.updates.push(["reveal", value]);
+      return value;
+    },
+    previewPanelTransparency(value) {
+      values.panel = value ?? 0.25;
+      values.updates.push(["panel", value]);
+      return value;
+    },
+  };
+  return values;
+}
+
+for (const mode of [undefined, "image", "video", "scene:17866"]) {
+  test(`standalone reply cards mix the code fill and both sticky surfaces without styling controls (${mode ?? "glass"})`, () => {
+    const f = renderer();
+    if (mode === "scene:17866") attachScene(f, "streaming");
+    else if (mode) attachWallpaper(f, mode);
+    const s = glassExpressions(75, mode);
+    assert.equal(f.evaluate(s.install), true);
+    const sheet = f.document.adoptedStyleSheets[1];
+    const rules = sheet.rules.filter(rule => rule.includes("[data-code-block]"));
+    assert.equal(rules.length, 2);
+    const [card, body] = rules[0].split(" { ");
+    assert.ok(card.includes('.thread-scroll-container div[data-code-block][data-markdown-copy="code-block"]:has(> [data-code-block-source])'));
+    assert.ok(card.includes(':not(:is([data-user-message-bubble], [data-oai-writing-block-surface], [contenteditable="true"]) *)'));
+    assert.match(card, /:not\(:is\(dialog, .*button/);
+    assert.equal(body, "background-color: color-mix(in oklab, var(--color-surface-secondary, var(--color-surface, Canvas)) 48%, transparent) !important; background-image: none !important; }");
+    const header = card + ' > div.sticky[data-markdown-copy="exclude"]';
+    assert.equal(rules[1], header + ", " + header + "::before { background-color: color-mix(in oklab, var(--color-surface, Canvas) 38%, transparent) !important; background-image: none !important; }");
+    for (const percent of [46, 100, 75]) {
+      assert.equal(f.evaluate(s.reveal(percent)), true);
+      assert.ok(rules.every(rule => sheet.rules.includes(rule)));
+    }
+    assert.equal(f.evaluate(s.restore), true);
+    assert.ok(!f.document.adoptedStyleSheets.includes(sheet));
+  });
+
+  test(`only fenced text inside writing cards gets the secondary translucent fill (${mode ?? "glass"})`, () => {
+    const f = renderer();
+    if (mode === "scene:17866") attachScene(f, "streaming");
+    else if (mode) attachWallpaper(f, mode);
+    const s = glassExpressions(75, mode);
+    assert.equal(f.evaluate(s.install), true);
+    const sheet = f.document.adoptedStyleSheets[1];
+    const blocks = sheet.rules.filter(rule => /\bpre\b/.test(rule));
+    assert.equal(blocks.length, 1);
+    const [selector, body] = blocks[0].split(" { ");
+    assert.match(selector, /\.thread-scroll-container div\[data-oai-writing-block-surface\] \.ProseMirror pre:has\(> code\):not\(:is\(dialog, .*button/);
+    assert.equal(body, "background-color: color-mix(in oklab, var(--oai-wb-surface-secondary, var(--color-surface, Canvas)) 48%, transparent) !important; }");
+    for (const percent of [46, 100, 75]) {
+      assert.equal(f.evaluate(s.reveal(percent)), true);
+      assert.ok(sheet.rules.includes(blocks[0]));
+    }
+    assert.equal(f.evaluate(s.restore), true);
+    assert.ok(!f.document.adoptedStyleSheets.includes(sheet));
+  });
+}
+
+test("Windows wallpaper clears only the empty top fade preceding the thread wrapper", () => {
+  const css = readFileSync(new URL("../assets/dream-skin.css", import.meta.url), "utf8").replace(/\s+/g, " ");
+  assert.ok(css.includes('html[data-dream-skin="active"][data-codex-os="win32"] ' + threadFadeRule));
+  assert.equal(css.split("[data-app-shell-fade=").length - 1, 1);
+});
+
+for (const type of ["image", "video"]) {
+  test(`mixed ${type} paints under the controls and follows all three sliders across navigation`, () => {
+    const f = renderer();
+    const values = attachWallpaper(f, type);
+    const s = glassExpressions(80, type);
+    assert.equal(f.evaluate(glassExpressions().preflight), false);
+    assert.equal(f.evaluate(s.preflight), true);
+    assert.equal(f.evaluate(s.install), true);
+    const sheet = f.document.adoptedStyleSheets[1];
+    const content = sheet.rules.join("\n");
+    assert.ok(sheet.rules.includes('html[data-codex-os="win32"][data-dream-skin="active"][data-dream-ui="wallpaper-only"] ' + threadFadeRule));
+    assert.doesNotMatch(content, /:not\(\[data-dream-skin\]\)|url\(|bg-user-message|app-shell-left-panel/);
+    assert.match(content, /--ds-card-alpha/);
+    assert.match(content, /body \{ isolation: isolate !important; background-image: none !important/);
+    if (type === "image") {
+      assert.match(content, /body::before, .*body::after/);
+      assert.match(content, /background-image: var\(--dream-skin-art\)/);
+      for (const name of ["position", "image-size", "reveal"]) assert.ok(content.includes("--dream-wallpaper-" + name));
+    } else {
+      assert.doesNotMatch(content, /body::before|--dream-skin-art/);
+    }
+    const media = f.flags.media;
+    for (const amount of [0, 1, 50, 99, 100, 45]) {
+      assert.equal(f.evaluate(s.reveal(72, amount, 100 - amount)), true);
+      assert.equal(values.reveal, amount / 100);
+      assert.equal(values.panel, (100 - amount) / 100);
+      assert.equal(f.flags.media, media);
+      assert.match(sheet.rules.at(-1), /28%, transparent/);
+      assert.match(sheet.rules.at(-2), /0%, transparent/);
+      f.flags.animated = !f.flags.animated;
+      f.navigate();
+      assert.equal(f.evaluate(s.page), true);
+      assert.equal(f.evaluate(s.renew), true);
+    }
+    const updates = values.updates.length;
+    for (const tint of [0, 100, 34, 0, 75]) assert.equal(f.evaluate(s.reveal(tint)), true);
+    assert.equal(values.updates.length, updates);
+    values.saved = 0.57;
+    assert.equal(f.evaluate(s.reveal(70, null, 45)), true);
+    assert.equal(values.reveal, 0.57);
+    assert.equal(values.panel, 0.45);
+    assert.equal(f.evaluate(s.restore), true);
+    assert.equal(values.panel, 0.25);
+    assert.equal(values.reveal, 0.57);
+    f.clean();
+  });
+}
+
+test("mixed preflight rejects a mismatched, external, detached or unsupported layer", () => {
+  for (const mutate of [
+    (f, state) => { state.config.mediaType = "video"; },
+    (f, state) => { state.config.streamUrl = "unverified"; },
+    (f, state) => { state.ui = "full"; },
+    (f, state) => { state.artUrl = "https://example.invalid"; },
+    (f, state) => { state.styleSheet = {}; },
+    (f, state) => { state.previewWallpaperReveal = null; },
+    f => { f.flags.media = {}; },
+    f => { f.flags.login = true; },
+  ]) {
+    const f = renderer();
+    attachWallpaper(f, "image");
+    mutate(f, f.window.__CODEX_DREAM_SKIN_STATE__);
+    const s = glassExpressions(75, "image");
+    assert.equal(f.evaluate(s.preflight), false);
+    assert.equal(f.evaluate(s.install), false);
+    f.clean();
+  }
+  const f = renderer();
+  attachWallpaper(f, "video");
+  f.flags.media.src = "blob:other";
+  assert.equal(f.evaluate(glassExpressions(75, "video").preflight), false);
+  f.clean();
+});
+
+const sceneUrl = "http://127.0.0.1:17866/" + "0123456789abcdef".repeat(3) + "/stream.mp4";
+function attachScene(f, mode = "streaming") {
+  f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__ = null;
+  const values = attachWallpaper(f, "video");
+  const state = f.window.__CODEX_DREAM_SKIN_STATE__;
+  state.revision = "1234567890abcdef1234";
+  Object.assign(state.config, { streamUrl: sceneUrl, mediaMime: "video/mp4", wallpaperReveal: values.saved });
+  let generation = 0;
+  function refresh() {
+    if (f.document.hidden || values.reveal === 0) {
+      f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__ = null;
+      f.flags.media.src = "";
+      state.mediaUrl = null;
+    } else if (!f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__) {
+      f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__ = { token: state.installToken };
+      f.flags.media.src = state.mediaUrl = mode === "direct" ? sceneUrl : "blob:scene-" + (++generation);
+      state.streamStats = { status: mode };
+    }
+  }
+  const preview = state.previewWallpaperReveal;
+  state.previewWallpaperReveal = value => {
+    preview(value);
+    state.config.wallpaperReveal = values.reveal;
+    refresh();
+    return value;
+  };
+  refresh();
+  return { state, values, refresh };
+}
+
+for (const mode of ["streaming", "direct"]) {
+  test(`mixed local scene (${mode}) survives zero, occlusion and navigation without replacing the video`, () => {
+    const f = renderer();
+    const { state, values, refresh } = attachScene(f, mode);
+    const video = f.flags.media;
+    const s = glassExpressions(80, "scene:17866");
+    assert.equal(s.preflight.includes(sceneUrl), false);
+    assert.equal(f.evaluate(glassExpressions(80, "video").preflight), false);
+    assert.equal(f.evaluate(glassExpressions(80, "scene:17867").preflight), false);
+    assert.equal(f.evaluate(s.preflight), true);
+    assert.equal(f.evaluate(s.install), true);
+    for (const amount of [0, 1, 0, 100, 61]) {
+      assert.equal(f.evaluate(s.reveal(75, amount, 44)), true);
+      assert.equal(values.reveal, amount / 100);
+      assert.equal(values.panel, 0.44);
+      assert.equal(f.flags.media, video);
+      assert.equal(state.mediaUrl === null, !amount);
+      f.navigate();
+      assert.equal(f.evaluate(s.page), true);
+      assert.equal(f.evaluate(s.renew), true);
+    }
+    f.document.hidden = true;
+    refresh();
+    assert.equal(f.evaluate(s.renew), true);
+    f.document.hidden = false;
+    refresh();
+    assert.equal(f.evaluate(s.renew), true);
+    const live = state.mediaUrl;
+    values.saved = 0.54;
+    assert.equal(f.evaluate(s.restore), true);
+    assert.equal(values.reveal, 0.54);
+    assert.equal(video.src, live);
+    f.clean();
+  });
+}
+
+test("scene startup waits for an unchanged installation after load, with no style or observer", async () => {
+  for (const mix of [undefined, "image", "video"]) {
+    const fast = glassExpressions(75, mix);
+    assert.equal(fast.startup, fast.preflight);
+  }
+  for (const reason of ["stable", "replacement", "token", "revision", "endpoint", "login"]) {
+    const f = renderer();
+    const { state } = attachScene(f);
+    const s = glassExpressions(75, "scene:17866");
+    f.document.readyState = "interactive";
+    assert.equal(await f.evaluate(s.startup), false);
+    f.clean();
+    f.document.readyState = "complete";
+    const ready = f.evaluate(s.startup);
+    assert.deepEqual([...f.timers.values()], [450]);
+    if (reason === "replacement") f.window.__CODEX_DREAM_SKIN_STATE__ = { ...state };
+    if (reason === "token") {
+      state.installToken = {};
+      f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__.token = state.installToken;
+    }
+    if (reason === "revision") state.revision = "bbbbbbbbbbbbbbbbbbbb";
+    if (reason === "endpoint") state.config.streamUrl = sceneUrl.replace("0123", "4567");
+    if (reason === "login") f.flags.login = true;
+    const [finish] = f.timers.keys();
+    f.timers.delete(finish);
+    finish();
+    assert.equal(await ready, reason === "stable", reason);
+    f.clean();
+  }
+});
+
+test("mixed scene refuses non-manager endpoints, stale owners, failed loads and mismatched sources", () => {
+  for (const mutate of [
+    ...[null, sceneUrl.replace("127.0.0.1", "localhost"), sceneUrl.replace("127.0.0.1", "10.0.0.1"),
+      sceneUrl.replace("17866", "017866"), sceneUrl.replace("0123", "123"), sceneUrl + "?x", sceneUrl + "#x",
+      sceneUrl.replace("http:", "https:"), sceneUrl.replace("127.", "a@127.")]
+      .map(url => (_, s) => { s.config.streamUrl = url; }),
+    (_, s) => { s.config.transport = "poster"; },
+    (_, s) => { s.config.mediaMime = "video/webm"; },
+    (_, s) => { s.streamStats.status = "error"; },
+    (_, s) => { s.streamStats.status = "direct"; },
+    (f, s) => { f.flags.media.src = s.mediaUrl = sceneUrl; },
+    (f, s) => { f.flags.media.src = s.mediaUrl = "https://example.invalid/other.mp4"; s.streamStats.status = "direct"; },
+    f => { f.flags.media.src = "blob:unrelated"; },
+    f => { f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__.token = {}; },
+    f => { f.document.hidden = true; f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__ = null; },
+    (f, s) => { f.window.__CODEX_DREAM_SKIN_STREAM_OWNER__ = null; s.mediaUrl = null; f.flags.media.src = ""; },
+  ]) {
+    const f = renderer();
+    const { state } = attachScene(f);
+    mutate(f, state);
+    const s = glassExpressions(75, "scene:17866");
+    assert.equal(f.evaluate(s.preflight), false);
+    assert.equal(f.evaluate(s.install), false);
+    f.clean();
+  }
+});
+
+test("a different scene on the same port cannot inherit glass or a preview cleanup", () => {
+  const f = renderer();
+  const { state, values } = attachScene(f, "connecting");
+  const s = glassExpressions(75, "scene:17866");
+  assert.equal(f.evaluate(s.install), true);
+  assert.equal(f.evaluate(s.reveal(75, 51, null)), true);
+  const before = values.updates.length;
+  state.config.streamUrl = sceneUrl.replace("0123", "4567");
+  assert.equal(f.evaluate(s.renew), false);
+  assert.equal(values.updates.length, before);
+  f.clean();
+});
+
+test("mixed previews roll back on blocked opacity or occlusion and never write into a successor", () => {
+  for (const fault of ["opacity", "cover", "replacement", "expiry"]) {
+    const f = renderer();
+    const values = attachWallpaper(f, "image");
+    const s = glassExpressions(75, "image");
+    assert.equal(f.evaluate(s.install), true);
+    assert.equal(f.evaluate(s.reveal(90, 80, 0)), true);
+    const replacement = fault === "replacement" && attachWallpaper(f, "image");
+    if (fault === "opacity") values.blockOpacity = true;
+    if (fault === "cover") f.flags.bodyArt = true;
+    if (fault === "expiry") [...f.timers.keys()][0]();
+    else assert.equal(f.evaluate(s.renew), false);
+    if (replacement) assert.deepEqual(replacement.updates, []);
+    else assert.deepEqual(values.updates.slice(-2), [["reveal", null], ["panel", null]]);
     f.clean();
   }
 });
@@ -687,7 +1036,7 @@ test("switch and settle validate the visible painters without toggling the style
   f.flags.theme = "rgb(26, 27, 38)";
   f.listeners.get("mutation")();
   assert.equal(toggles, 2);
-  assert.ok(sheet.rules[4].includes(f.flags.theme));
+  assert.ok(sheet.rules[backingTint].includes(f.flags.theme));
   assert.equal(f.evaluate(s.renew), true);
   assert.equal(toggles, 2);
   assert.equal(f.evaluate(s.restore), true);
@@ -711,10 +1060,10 @@ test("a host color change without a theme mutation is sampled once on the next r
   f.navigate();
   assert.equal(f.evaluate(s.reveal(45)), true);
   assert.equal(toggles, 0);
-  assert.ok(!sheet.rules[4].includes(f.flags.theme));
+  assert.ok(!sheet.rules[backingTint].includes(f.flags.theme));
   assert.equal(f.evaluate(s.renew), true);
-  assert.ok(sheet.rules[4].includes(f.flags.theme));
-  assert.ok(sheet.rules[5].includes(f.flags.theme));
+  assert.ok(sheet.rules[backingTint].includes(f.flags.theme));
+  assert.ok(sheet.rules[rootTint].includes(f.flags.theme));
   assert.ok(Math.abs(transmittance(sheet) - .45) < 1e-6);
   assert.equal(f.evaluate(s.renew), true);
   assert.equal(toggles, 2);
@@ -1436,6 +1785,67 @@ test("worker: fragmented CRLF and a long burst of drag input coalesce to the las
   f.clean();
 });
 
+test("worker: scene waits out an old port and a late same-revision replacement", async t => {
+  let probes = 0;
+  const { output, f } = await worker(t, {
+    target: { ...binding, mix: "scene:17866" },
+    prepare(page) {
+      page.document.readyState = "complete";
+      const { state } = attachScene(page);
+      state.config.streamUrl = sceneUrl.replace("17866", "17865");
+    },
+    intercept(reply, expression, page) {
+      if (expression !== glassExpressions(75, "scene:17866").startup) return;
+      probes++;
+      assert.equal(reply.result.result.value, probes === 3);
+      if (probes === 1) {
+        attachScene(page);
+        // The delayed injection occurs 250 ms after the next load.
+        setTimeout(() => attachScene(page), 750);
+      }
+    },
+    trigger(input) { input.end(); },
+  });
+  assert.deepEqual(output, ["ready", "restored"]);
+  assert.equal(probes, 3);
+  f.clean();
+});
+
+test("worker: mixed preview coalesces a burst and clears both overrides on EOF", async (t) => {
+  let values, captured;
+  const { output, f } = await worker(t, {
+    target: { ...binding, mix: "video", transparency: 50 },
+    prepare(page) { values = attachWallpaper(page, "video"); },
+    trigger(input) {
+      input.write("reveal 100 0 -\r\n");
+      input.write("reveal 100 40 35\n".repeat(100));
+      input.write("reveal 10");
+      input.write("0 100 100\r\n");
+      setImmediate(() => {
+        captured = [values.reveal, values.panel];
+        input.end();
+      });
+    },
+  });
+  assert.deepEqual(output, ["ready", "restored"]);
+  assert.deepEqual(captured, [1, 1]);
+  assert.deepEqual(values.updates, [["reveal", 0], ["reveal", 1], ["panel", 1], ["reveal", null], ["panel", null]]);
+  f.clean();
+});
+
+for (const bad of ["75 02 -", "75 - 200", "75 100", "75 - - 1"]) {
+  test(`worker: reject invalid mixed preview ${bad}`, async t => {
+    const { output, f } = await worker(t, {
+      target: { ...binding, mix: "image" },
+      prepare(page) { attachWallpaper(page, "image"); },
+      trigger(input) { input.write(`reveal ${bad}\n`); },
+    });
+    assert.deepEqual(output, ["ready", "lost"]);
+    assert.deepEqual(f.flags.mix.updates, []);
+    f.clean();
+  });
+}
+
 test("worker: changing pages preserves the stylesheet, live tint and single ready receipt", async (t) => {
   let sheet, tint;
   const { output, f } = await worker(t, {
@@ -1964,7 +2374,7 @@ test("worker: failed CSS verification ends the lease with lost", async (t) => {
   f.clean();
 });
 
-for (const [index, bad] of ["reveal 01\n", "reveal -2\n", "reveal 101\n", "reveal 1.0\n",
+for (const [index, bad] of ["reveal 01\n", "reveal -2\n", "reveal 101\n", "reveal 1.0\n", "reveal 50 - -\n",
   "reveal 55 \n", "REVEAL 45\n", "reveal 0\r\r\n", "reveal ３\n", "reveal 44", "a".repeat(2048)].entries()) {
   test(`worker: invalid transparency record ${index + 1} ends the session without evaluation`, async (t) => {
     const { output, calls, f } = await worker(t, { trigger(input) { input.end(bad); } });
@@ -1991,6 +2401,15 @@ test("invalid or oversized requests fail before connecting and are never echoed"
     const replies = [];
     const done = runGlass(input, (line) => replies.push(line));
     input.write(JSON.stringify({ ...binding, transparency }) + "\n");
+    await done;
+    assert.deepEqual(replies, ["failed"]);
+  }
+  for (const mix of [null, true, 0, "", "scene", "Image", "poster", "video\n", {}, [],
+    "scene:1023", "scene:65536", "scene:017866", "scene:1e4", "scene:17866\n", sceneUrl, ["scene:17866"]]) {
+    const input = new PassThrough();
+    const replies = [];
+    const done = runGlass(input, (line) => replies.push(line));
+    input.write(JSON.stringify({ ...binding, mix }) + "\n");
     await done;
     assert.deepEqual(replies, ["failed"]);
   }

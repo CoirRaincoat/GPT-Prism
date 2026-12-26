@@ -279,7 +279,9 @@ internal sealed partial class MainForm
     {
       label.ForeColor = TextMuted;
       label.AutoEllipsis = true;
-      AnimateText(label);
+      // The mix readout changes on every drag event. Keep the numerals
+      // steady instead of starting a new fade on every frame.
+      if (label != _wallpaperHint) AnimateText(label);
     }
     settings.Controls.AddRange([glass, _toggleGlass, _glassDescription, _openSeparate, _restartClient, _disconnectClient, _glassDefault,
       divider, wallpaper, _wallpaperHint, _changeResult, lowerDivider, start, _autoStartCheckBox]);
@@ -300,10 +302,10 @@ internal sealed partial class MainForm
     var background = AddSlider(Copy("背景透明度", "Background transparency"), _glassSlider, _glassPercent);
     var visibility = AddSlider(Copy("壁纸浓度", "Wallpaper visibility"), _revealSlider, _revealLabel);
     var panel = AddSlider(Copy("面板透明度", "Panel transparency"), _panelSlider, _panelLabel);
-    _revealSlider.Adjusted += UpdateRevealLabel;
-    _panelSlider.Adjusted += () => UpdatePanelLabel();
-    _revealSlider.Committed += async () => await CommitRevealAsync();
-    _panelSlider.Committed += async () => await CommitPanelTransparencyAsync();
+    _revealSlider.Adjusted += () => AdjustWallpaper(panel: false);
+    _panelSlider.Adjusted += () => AdjustWallpaper(panel: true);
+    _revealSlider.Committed += async () => await CommitWallpaperAsync(_revealAdjustment);
+    _panelSlider.Committed += async () => await CommitWallpaperAsync(_panelAdjustment);
     _saveFailed = _glassDirty = _service.PreferenceSaveFailed;
     _glassSlider.SyncValue(_service.GlassTransparency);
     _panelSlider.SyncValue(30);
@@ -421,7 +423,10 @@ internal sealed partial class MainForm
     _toggleGlass.Enabled = interactive && (recheck || connectable || state.CanToggle(_watcherRunning));
     _toggleGlass.Checked = state.Target;
     _toggleGlass.Pending = state.Pending;
-    bool canAdjust = ready && state.CanAdjust;
+    // The durable writer serializes theme changes. While it drains, allow
+    // another drag on any slider without dropping intermediate previews.
+    bool canAdjustParameters = ready || (_savingParameters && !_exitRequested && !recheck);
+    bool canAdjust = canAdjustParameters && state.CanAdjust;
     if (!canAdjust && _glassSlider.Enabled) _glassSlider.Finish();
     _glassSlider.Enabled = _glassDefault.Enabled = canAdjust;
     // Discovery controls which actions are offered. The worker still checks
@@ -470,6 +475,8 @@ internal sealed partial class MainForm
       GlassState.Connected => Copy("ChatGPT 已连接。开启毛玻璃后可实时调节。", "ChatGPT connected. Turn on glass for live adjustments."),
       GlassState.Ready when _service.GlassIsolated => Copy("已应用。关闭毛玻璃会保留窗口和连接。",
         "Applied. Switching glass off keeps ChatGPT connected."),
+      GlassState.Ready when _service.MixingWallpaper => Copy("拖动壁纸浓度可改变毛玻璃占比。背景透明度调节桌面透出程度。",
+        "Wallpaper visibility sets the blend. Background transparency reveals the desktop."),
       GlassState.Ready => Copy("已应用。可实时调整背景透明度。", "Applied. Adjust the background in real time."),
       GlassState.NoWindow or GlassState.Unmanaged or GlassState.MultipleWindows when _saveFailed =>
         Copy("透明度保存失败。请检查本地偏好文件。", "Could not save your transparency preference."),
@@ -490,12 +497,38 @@ internal sealed partial class MainForm
     };
     _toolTip.SetToolTip(_glassDescription, _glassDescription.Text);
     _toggleGlass.AccessibleDescription = _glassDescription.Text;
-    _revealSlider.Enabled = _panelSlider.Enabled = ready && !live && _activeWallpaper;
+    bool mixing = _service.MixingWallpaper;
+    bool editable = canAdjustParameters && _activeWallpaper && (!live || mixing);
+    if (!editable || (_previewingMix && !mixing))
+    {
+      if (_revealAdjustment != null || _panelAdjustment != null)
+      {
+        _revealAdjustment = _panelAdjustment = null;
+        _service.ClearWallpaperPreview();
+      }
+      _previewingMix = false;
+    }
+    _revealSlider.Enabled = _panelSlider.Enabled = editable;
     _revealLabel.ForeColor = _panelLabel.ForeColor = _revealSlider.Enabled ? Accent : TextMuted;
-    _wallpaperHint.Text = live && _service.GlassIsolated
+    UpdateWallpaperHint();
+  }
+
+  private void UpdateWallpaperHint()
+  {
+    int wallpaper = _revealSlider.Value;
+    _wallpaperHint.Text = _service.MixingWallpaper
+      ? Copy($"壁纸 {wallpaper}%  ·  毛玻璃 {100 - wallpaper}%",
+        $"Wallpaper {wallpaper}%  ·  Glass {100 - wallpaper}%")
+      : _service.GlassIsolated
       ? Copy("断开独立窗口的连接后，可调整已应用的壁纸。", "Disconnect the separate window to adjust an active wallpaper.")
-      : live
+      : _service.GlassActive
       ? Copy("关闭毛玻璃后，可调整已应用的壁纸。", "Turn off glass to adjust the active wallpaper.")
+      : _liveWallpaper && _service.WallpaperPreviewConnected
+      ? Copy("拖动实时预览，松开后保存。开启毛玻璃可混合桌面背景。",
+        "Drag to preview, release to save. Enable glass to blend in the desktop.")
+      : _liveWallpaper
+        ? Copy("松开后应用。若预览一直未连接，请重新启动壁纸窗口。",
+          "Release to apply. If preview stays offline, restart the wallpaper window.")
       : _activeWallpaper
         ? Copy("松开滑杆后应用到当前主题。", "Release a slider to apply it to the current theme.")
         : Copy("应用壁纸后可调节下方两项。", "Apply a wallpaper to unlock these two settings.");

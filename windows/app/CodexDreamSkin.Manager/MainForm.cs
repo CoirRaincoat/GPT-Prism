@@ -52,6 +52,13 @@ internal sealed partial class MainForm : Form
   private readonly ValueLabel _revealLabel = new();
   private readonly ParameterSlider _panelSlider = new();
   private readonly ValueLabel _panelLabel = new();
+  private sealed class WallpaperAdjustment(int value)
+  {
+    public int Value { get; } = value;
+    public bool Released { get; set; }
+  }
+  private WallpaperAdjustment? _revealAdjustment, _panelAdjustment;
+  private bool _savingParameters, _liveWallpaper, _previewingMix;
   private readonly Label _selectionTitle = new();
   private readonly Label _selectionMeta = new();
   private readonly Label _messageLabel = new();
@@ -63,7 +70,6 @@ internal sealed partial class MainForm : Form
   private bool _findingViewport, _refreshing, _refreshAgain;
   private TaskCompletionSource? _moveFinished;
   private bool Moving => _moveFinished != null;
-  private string? _lastThemeId;
   private readonly Panel _previewSlot = new();
   private readonly Label _previewHeading = new();
   private readonly Panel _previewActionsSlot = new();
@@ -1253,6 +1259,7 @@ internal sealed partial class MainForm : Form
     var changedFraming = applyFraming && (_cropResetRequested || _draftFraming != _savedFraming);
     var framing = _draftFraming;
     var applied = false;
+    var hadGlass = _service.GlassEnabled;
     string? previewFallbackMessage = null;
     await RunOperationAsync(
       Copy($"正在应用 {item.Name}…", $"Applying {item.Name}…"),
@@ -1288,7 +1295,7 @@ internal sealed partial class MainForm : Form
           item.Kind == WallpaperKind.Scene &&
           exception is not OperationCanceledException)
         {
-          await _service.ApplyWallpaperEngineSceneFallbackAsync(item.Path, exception, _lifetime.Token);
+          await _service.ApplyWallpaperEngineSceneFallbackAsync(item.Path, exception, hadGlass, _lifetime.Token);
           previewFallbackMessage = Copy($"{exception.Message} 已回退应用该场景的静态预览图。", $"{exception.Message} The scene's still preview was applied instead.");
         }
         applied = true;
@@ -1305,34 +1312,82 @@ internal sealed partial class MainForm : Form
     }
   }
 
-  private async Task CommitRevealAsync()
+  // The preview follows the pointer. Only a release can enter the durable
+  // write queue, with at most one outstanding position per slider.
+  private void AdjustWallpaper(bool panel)
   {
-    var value = _revealSlider.Value;
-    await RunOperationAsync(
-      Copy($"正在设置壁纸浓度 {value}%…", $"Setting wallpaper visibility to {value}%…"),
-      () => _service.SetRevealAsync(value, _lifetime.Token),
-      value switch
-      {
-        0 => Copy("壁纸已隐藏。", "The wallpaper is hidden."),
-        100 => Copy("正在显示原始壁纸画面。", "The full wallpaper is visible."),
-        _ => Copy($"壁纸浓度已设为 {value}%。", $"Wallpaper visibility set to {value}%.")
-      },
-      parameterChange: true);
+    if (panel)
+    {
+      _panelAdjustment = new(_panelSlider.Value);
+      UpdatePanelLabel();
+    }
+    else
+    {
+      _revealAdjustment = new(_revealSlider.Value);
+      UpdateRevealLabel();
+    }
+    PublishWallpaperPreview();
   }
 
-  private async Task CommitPanelTransparencyAsync()
+  private void PublishWallpaperPreview()
   {
-    var value = _panelSlider.Value;
-    await RunOperationAsync(
-      Copy($"正在设置面板透明度 {value}%…", $"Setting panel transparency to {value}%…"),
-      () => _service.SetPanelTransparencyAsync(value, _lifetime.Token),
-      value switch
+    _previewingMix = _service.MixingWallpaper;
+    if (_previewingMix || (_liveWallpaper && !_service.GlassActive))
+      _service.PreviewWallpaper(_revealAdjustment?.Value, _panelAdjustment?.Value);
+  }
+
+  private async Task CommitWallpaperAsync(WallpaperAdjustment? released)
+  {
+    if (released == null || _exitRequested) return;
+    released.Released = true;
+    if (_busy) return;
+    _savingParameters = true;
+    SetBusy(true);
+    try
+    {
+      while (!_exitRequested && (_revealAdjustment?.Released == true || _panelAdjustment?.Released == true))
       {
-        0 => Copy("面板已调成最实（磨玻璃最浓）。", "Panels are at their most opaque."),
-        100 => Copy("面板已调成最透（磨玻璃最淡）。", "Panels are at their most transparent."),
-        _ => Copy($"面板透明度已设为 {value}%。", $"Panel transparency set to {value}%.")
-      },
-      parameterChange: true);
+        bool panel = _panelAdjustment?.Released == true;
+        var change = (panel ? _panelAdjustment : _revealAdjustment)!;
+        change.Released = false;
+        _changeResult.Text = Copy("正在保存设置…", "Saving settings…");
+        try
+        {
+          if (panel) await _service.SetPanelTransparencyAsync(change.Value, _lifetime.Token);
+          else await _service.SetRevealAsync(change.Value, _lifetime.Token);
+          _changeResult.Text = panel
+            ? Copy($"面板透明度已保存为 {change.Value}%。", $"Panel transparency saved at {change.Value}%.")
+            : Copy($"壁纸浓度已保存为 {change.Value}%。", $"Wallpaper visibility saved at {change.Value}%.");
+          _ = ReleasePreviewAsync(change, saved: true);
+        }
+        catch (Exception error)
+        {
+          _ = ReleasePreviewAsync(change, saved: false);
+          _changeResult.Text = Copy("未能保存设置。", "Setting not saved.");
+          if (!_exitRequested && !IsDisposed) ShowError(error);
+        }
+      }
+    }
+    finally
+    {
+      _savingParameters = false;
+      if (!IsDisposed && !Disposing) SetBusy(false);
+    }
+  }
+
+  private async Task ReleasePreviewAsync(WallpaperAdjustment change, bool saved)
+  {
+    // The active watcher reads the persisted theme every 1.2s. Give it two
+    // cycles before handing the channel back. Never clear a newer gesture.
+    if (saved && (_previewingMix || (_revealAdjustment != null && _panelAdjustment != null)))
+      await Task.Delay(3000);
+    if (IsDisposed || Disposing || _exitRequested) return;
+    if (_revealAdjustment == change) _revealAdjustment = null;
+    else if (_panelAdjustment == change) _panelAdjustment = null;
+    else return;
+    if (!saved && !_previewingMix) _service.ClearWallpaperPreview();
+    if (saved || _previewingMix || _revealAdjustment != null || _panelAdjustment != null)
+      PublishWallpaperPreview();
   }
 
   private async Task RestoreAsync()
@@ -1347,11 +1402,7 @@ internal sealed partial class MainForm : Form
       ShowMessage(DreamSkinService.UnconfirmedMessage, true);
       return;
     }
-    if (!await ConfirmCodexRestart(Copy(
-        "这会停止动态壁纸并恢复 Codex 官方外观。Codex 可能需要重启一次。是否继续？",
-        "This will stop the wallpaper and restore the original Codex appearance. Codex may need to restart. Continue?")))
-      return;
-
+    // The service confirms the actual window under the wallpaper operation lock.
     await RunOperationAsync(
       Copy("正在恢复 Codex 官方外观…", "Restoring the original Codex appearance…"),
       () => _service.RestoreAsync(_lifetime.Token),
@@ -1529,27 +1580,18 @@ internal sealed partial class MainForm : Form
     string progress,
     Func<Task> operation,
     string success,
-    bool refreshLibrary = false, bool parameterChange = false)
+    bool refreshLibrary = false)
   {
     if (_busy)
     {
       return;
     }
-    void Report(string message)
-    {
-      ShowMessage(message, false);
-      if (parameterChange)
-      {
-        _changeResult.Text = message;
-        _toolTip.SetToolTip(_changeResult, message);
-      }
-    }
     SetBusy(true);
-    Report(progress);
+    ShowMessage(progress, false);
     try
     {
       await operation();
-      Report(success);
+      ShowMessage(success, false);
       if (refreshLibrary)
       {
         await ReloadLibraryAsync();
@@ -1561,11 +1603,10 @@ internal sealed partial class MainForm : Form
     }
     catch (OperationCanceledException exception)
     {
-      Report(exception.Message);
+      ShowMessage(exception.Message, false);
     }
     catch (Exception exception)
     {
-      if (parameterChange) _changeResult.Text = Copy("未能保存设置。", "Setting not saved.");
       ShowError(exception);
     }
     finally
@@ -1617,6 +1658,8 @@ internal sealed partial class MainForm : Form
     var glassActive = _service.GlassActive;
     var summary = glassActive || _service.GlassStatus == GlassState.Unconfirmed ? GlassStatusText() : status.Summary;
     _pauseRequested = status.Paused;
+    _liveWallpaper = status.WatcherRunning && !status.Paused &&
+      status.MediaKind is WallpaperKind.Image or WallpaperKind.Video or WallpaperKind.Scene;
     _activeWallpaper = !string.IsNullOrWhiteSpace(status.ActiveTheme) || !string.IsNullOrWhiteSpace(status.MediaPath);
     RefreshGlassControls();
     _statusLabel.Text = _activeWallpaper ? Copy($"{summary} · 当前壁纸：{status.CurrentWallpaperLabel}", $"{summary} · Current wallpaper: {status.CurrentWallpaperLabel}") : summary;
@@ -1632,26 +1675,24 @@ internal sealed partial class MainForm : Form
     _pauseButton.Glyph = status.Paused ? ActionGlyph.Play : ActionGlyph.Pause;
     _canPause = !_busy && (status.WatcherRunning || status.Paused);
     _pauseButton.Enabled = !_busy && _canPause;
-    if (!_busy && !_revealSlider.Focused)
+    if (!_busy && _revealAdjustment == null)
     {
       _revealSlider.SyncValue(Math.Clamp(status.RevealPercent, 0, 100));
       UpdateRevealLabel();
     }
-    if (!_busy && !_panelSlider.Focused)
+    if (!_busy && _panelAdjustment == null)
     {
-      // Only reset an unset value when switching themes. A periodic refresh
-      // must never undo a gesture on the current theme.
-      if (status.PanelTransparencyPercent is int storedPanelPercent)
-        _panelSlider.SyncValue(storedPanelPercent);
-      else if (_lastThemeId != status.ThemeId)
-        _panelSlider.SyncValue(30);
-      _lastThemeId = status.ThemeId;
+      _panelSlider.SyncValue(status.PanelTransparencyPercent ?? 30);
       UpdatePanelLabel(status.PanelTransparencyPercent is null);
     }
     _trayIcon.Text = $"{DisplayName} · {summary}";
   }
 
-  private void UpdateRevealLabel() => _revealLabel.Text = $"{_revealSlider.Value}%";
+  private void UpdateRevealLabel()
+  {
+    _revealLabel.Text = $"{_revealSlider.Value}%";
+    UpdateWallpaperHint();
+  }
 
   private void UpdatePanelLabel(bool usingDefault = false) =>
     _panelLabel.Text = usingDefault ? Copy("默认", "Default") : $"{_panelSlider.Value}%";
@@ -1678,7 +1719,7 @@ internal sealed partial class MainForm : Form
     _wallpaperEngineButton.Enabled = !busy;
     UpdateCropTools();
     _searchBox.Enabled = !busy;
-    UseWaitCursor = busy;
+    UseWaitCursor = busy && !_savingParameters;
   }
 
   private void ShowLanguageMenu()

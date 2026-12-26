@@ -169,6 +169,7 @@ internal static class SelfTest
         {
           return 3;
         }
+        if (!RunnerReportsSafeErrors(runtime)) return 6;
         return RunnerReturnsAfterParentExit(runtime) ? 0 : 5;
       }
       finally
@@ -179,6 +180,57 @@ internal static class SelfTest
     catch
     {
       return 4;
+    }
+  }
+
+  private static bool RunnerReportsSafeErrors(RuntimeProvisioner runtime)
+  {
+    // Exercise Windows PowerShell's real -File error formatter with no Appx
+    // discovery or client startup. All files are in the temporary payload.
+    var script = Path.Combine(runtime.ScriptsRoot, "runner-error.ps1");
+    File.WriteAllText(script, """
+      param([string]$Title)
+      $ErrorActionPreference = 'Stop'
+      [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
+      . (Join-Path $PSScriptRoot 'common-windows.ps1')
+      function Get-DreamSkinRegisteredCodexInstalls { @() }
+      [pscustomobject]@{ title = $Title } | ConvertTo-Json -Compress
+      Get-DreamSkinCodexInstall
+      """, new System.Text.UTF8Encoding(false));
+    const string title = "测试壁纸 $name & 'private'";
+    var result = new PowerShellRunner(runtime)
+      .RunScriptAsync(script, new[] { "-Title", title }, timeoutMilliseconds: 10_000)
+      .GetAwaiter().GetResult();
+    if (result.ExitCode != 1 || result.StandardError.Contains('\uFFFD') ||
+        string.IsNullOrEmpty(result.StandardOutput)) return false;
+    using var json = System.Text.Json.JsonDocument.Parse(result.StandardOutput);
+    if (json.RootElement.GetProperty("title").GetString() != title) return false;
+
+    static string Message(ProcessResult result)
+    {
+      try { result.ThrowIfFailed("Test"); }
+      catch (InvalidOperationException error) { return error.Message; }
+      return "";
+    }
+
+    var previous = ManagerLanguage.Selection;
+    try
+    {
+      ManagerLanguage.RefreshSelection(LanguagePreference.Chinese);
+      var chinese = Message(result);
+      ManagerLanguage.RefreshSelection(LanguagePreference.English);
+      var english = Message(result);
+      const string trace = "private\\path.ps1\r\n+ CategoryInfo : private";
+      return chinese.Contains("无法验证官方 OpenAI.Codex") && english.Contains("could not be verified") &&
+        !new[] { chinese, english }.Any(text => text.Contains('\n') || text.Contains("private") || text.Contains(".ps1")) &&
+        Message(new ProcessResult(1, title, "Prism profile is busy.\r\n" + trace)).Contains("profile is in use") &&
+        Message(new ProcessResult(7, title, trace)) == "Test failed (exit code 7)." &&
+        Message(new ProcessResult(7, title, "")) == "Test failed (exit code 7)." &&
+        Message(new ProcessResult(0, title, trace)) == "";
+    }
+    finally
+    {
+      ManagerLanguage.RefreshSelection(previous);
     }
   }
 

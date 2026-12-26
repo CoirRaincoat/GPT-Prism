@@ -913,29 +913,54 @@ function ConvertTo-DreamSkinCodexInstall {
     [Parameter(Mandatory = $true)][object]$Package,
     [AllowNull()][object]$Manifest
   )
-  if ("$($Package.Name)" -ine 'OpenAI.Codex' -or -not $Package.InstallLocation -or
-    -not $Package.PackageFullName -or -not $Package.PackageFamilyName -or
-    "$($Package.SignatureKind)" -ine 'Store' -or [bool]$Package.IsDevelopmentMode) {
+  $packageFamilyName = "$($Package.PackageFamilyName)"
+  if (-not $packageFamilyName.Equals('OpenAI.Codex_2p2nqsd0c76g0') -or
+    -not "$($Package.Name)".Equals('OpenAI.Codex', [StringComparison]::OrdinalIgnoreCase) -or
+    -not $Package.InstallLocation -or -not $Package.PackageFullName -or
+    -not "$($Package.Status)".Equals('Ok', [StringComparison]::OrdinalIgnoreCase) -or
+    -not "$($Package.SignatureKind)".Equals('Store', [StringComparison]::OrdinalIgnoreCase) -or
+    $Package.IsDevelopmentMode -ne $false) {
     return $null
   }
   $packageRoot = "$($Package.InstallLocation)"
   $executable = Join-Path $packageRoot 'app\ChatGPT.exe'
-  if (-not (Test-Path -LiteralPath $executable)) { return $null }
+  if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { return $null }
   try {
     if (-not $PSBoundParameters.ContainsKey('Manifest')) {
       $Manifest = Get-AppxPackageManifest -Package $Package -ErrorAction Stop
     }
-    $applications = @($Manifest.Package.Applications.Application | Where-Object {
-      "$($_.Executable)".Replace('/', '\') -ieq 'app\ChatGPT.exe'
-    })
-    if ($applications.Count -ne 1) { return $null }
-    $applicationId = "$($applications[0].Id)"
+    # The Store can register two identities for ChatGPT.exe. Validate the
+    # entire set before selecting App, regardless of manifest order.
+    $applicationId = $null
+    $hasSkydive = $false
+    foreach ($entry in $Manifest.Package.Applications.Application) {
+      $id = "$($entry.Id)"
+      $relativePath = "$($entry.Executable)".Replace('/', '\')
+      if (-not $relativePath.Equals('app\ChatGPT.exe', [StringComparison]::OrdinalIgnoreCase)) {
+        # A different spelling of the same path cannot be an unrelated helper.
+        if ($id -in 'App', 'Skydive' -or
+          (Test-DreamSkinPathEqual -Left ([IO.Path]::Combine($packageRoot, $relativePath)) -Right $executable)) {
+          return $null
+        }
+        continue
+      }
+      if (-not "$($entry.EntryPoint)".Equals('Windows.FullTrustApplication')) { return $null }
+      # Check all namespaces so a second Parameters attribute cannot be hidden.
+      $parameters = @($entry.Attributes | Where-Object LocalName -eq 'Parameters')
+      if ($id.Equals('App')) {
+        if ($applicationId -or $parameters.Count -or $entry.PSObject.Properties['Parameters']) { return $null }
+        $applicationId = $id
+      } elseif ($id.Equals('Skydive')) {
+        if ($hasSkydive -or $parameters.Count -ne 1 -or
+          -not $parameters[0].LocalName.Equals('Parameters') -or
+          -not $parameters[0].Value.Equals('--open-skydive')) { return $null }
+        $hasSkydive = $true
+      } else {
+        return $null
+      }
+    }
+    if (-not $applicationId) { return $null }
   } catch {
-    return $null
-  }
-  $packageFamilyName = "$($Package.PackageFamilyName)"
-  if ($packageFamilyName -cnotmatch '^[A-Za-z0-9._-]{1,128}$' -or
-    $applicationId -cnotmatch '^[A-Za-z0-9._-]{1,64}$') {
     return $null
   }
   return [pscustomobject]@{

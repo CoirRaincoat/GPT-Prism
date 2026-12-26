@@ -22,7 +22,7 @@ namespace Prism.Glass
         readonly object gate = new object();
         readonly TaskCompletionSource<bool> stopped = new TaskCompletionSource<bool>();
         TaskCompletionSource<bool> available = new TaskCompletionSource<bool>();
-        enum Phase { Starting, Managed, Isolated, Suspending, Standby, Resuming }
+        enum Phase { Starting, Managed, Mixing, Isolated, Suspending, Standby, Resuming }
         Phase phase;
         string pending;
 
@@ -36,7 +36,7 @@ namespace Prism.Glass
         public Task Stopped { get { return stopped.Task; } }
         bool RepairAllowed()
         {
-            return (phase == Phase.Isolated || phase == Phase.Managed) &&
+            return (phase == Phase.Isolated || phase == Phase.Managed || phase == Phase.Mixing) &&
                 (pending == null || pending.StartsWith("reveal ", StringComparison.Ordinal));
         }
         public bool CanRepairPage { get { lock (gate) return RepairAllowed(); } }
@@ -54,6 +54,7 @@ namespace Prism.Glass
         }
 
         public bool MarkReady(Action publish) { return MarkReady(false, publish); }
+        public bool MarkMixing(Action publish) { return Publish(Phase.Mixing, publish); }
         public bool MarkReady(bool isolated, Action publish)
         {
             return Publish(isolated ? Phase.Isolated : Phase.Managed, publish);
@@ -91,11 +92,11 @@ namespace Prism.Glass
             }
         }
 
-        // "reveal 100" and "resume 100" fit. Accept printable ASCII plus
+        // "reveal 100 100 100" is the longest preview. Accept printable ASCII plus
         // LF or CRLF only. Never allocate a line based on the sender's length.
         static string ReadFrame(Stream input, bool status)
         {
-            var line = new char[10];
+            var line = new char[status ? 10 : 18];
             int used = 0;
             bool cr = false;
             for (;;)
@@ -113,7 +114,7 @@ namespace Prism.Glass
                 }
                 if (b == '\r' && !cr) { cr = true; continue; }
                 // Only the renderer may send the exact longer navigation frame.
-                // Manager commands and all other statuses retain their limit.
+                // All other statuses retain their ten-byte limit.
                 if (status && used == 4 && new string(line, 0, 4) == "nav ")
                     Array.Resize(ref line, 17);
                 if (line.Length == 17 && (b < (used == 4 ? '1' : '0') || b > '9'))
@@ -126,6 +127,16 @@ namespace Prism.Glass
         public static Task<string> ReadStatusAsync(Stream input)
         {
             return Task.Run(() => ReadFrame(input, true));
+        }
+
+        bool AcceptPreview(string line)
+        {
+            if (phase != Phase.Managed && phase != Phase.Mixing && phase != Phase.Isolated) return false;
+            const string percent = @"(?:0|[1-9][0-9]?|100)";
+            if (Regex.IsMatch(line, @"\Areveal " + percent + @"\z")) return true;
+            // '-' relinquishes the preview override to the wallpaper watcher.
+            return phase == Phase.Mixing &&
+                Regex.IsMatch(line, @"\Areveal " + percent + @"(?: (?:-|" + percent + @")){2}\z");
         }
 
         void Listen(Stream input)
@@ -149,8 +160,7 @@ namespace Prism.Glass
                                 phase = Phase.Suspending;
                             else if (phase == Phase.Standby && Regex.IsMatch(line, @"\Aresume (0|[1-9][0-9]?|100)\z"))
                                 phase = Phase.Resuming;
-                            else if (!((phase == Phase.Managed || phase == Phase.Isolated) &&
-                                Regex.IsMatch(line, @"\Areveal (0|[1-9][0-9]?|100)\z")) &&
+                            else if (!AcceptPreview(line) &&
                                 !(phase == Phase.Starting && line == "continue" && pending == null))
                                 line = "invalid";
                             pending = line;

@@ -14,6 +14,7 @@ internal static class GlassControllerTests
   private const string WaitForStop = "if ([Console]::ReadLine() -cne 'stop') { exit 3 }\n";
   private const string Wallpaper = "[Console]::WriteLine('wallpaper')\n" +
     "if ([Console]::ReadLine() -cne 'continue') { exit 4 }\n";
+  private const string Mixing = "[Console]::WriteLine('mixing')\n";
 
   private static string ExpectInitial(int value, bool allowSeparateWindow = false, bool connectOnly = false) =>
     "param([Parameter(Mandatory=$true)][string]$Transparency, [switch]$AllowSeparateWindow, [switch]$ConnectOnly, [switch]$ReleaseBackground)\n" +
@@ -27,6 +28,7 @@ internal static class GlassControllerTests
 
   internal static async Task RunAsync(Action<string, string> createDirectoryLink)
   {
+    CheckSceneBinding();
     var fixture = Directory.CreateTempSubdirectory("prism-glass-tests-");
     try
     {
@@ -96,6 +98,48 @@ internal static class GlassControllerTests
         // No manager-command script exists here. A generic Resume would fail.
         await service.SetPausedAsync(false);
       });
+      await Test("mixing does not pause the watcher or override untouched values",
+        Mixing + Ready + WaitForStop + Restored, GlassState.Off, async service =>
+        {
+          await WaitReadyAsync(service);
+          if (!service.MixingWallpaper || service.RestoreGlassOnly || service.GlassIsolated)
+            throw new InvalidOperationException("Managed blend scope not established.");
+          await service.TurnOffGlassAsync();
+        });
+      await Test("mixed previews preserve channels, clear and never commit during a drag",
+        Mixing + Ready + """
+          $expected = @('reveal 75 0 -', 'reveal 75 100 0', 'reveal 0 100 0', 'reveal 0 - 100', 'reveal 0 - -')
+          foreach ($line in $expected) {
+            if ([Console]::ReadLine() -cne $line) { exit 8 }
+            [IO.File]::WriteAllText([IO.Path]::Combine($PSScriptRoot, $line), 'ok')
+          }
+          """ + "\n" + WaitForStop + Restored, GlassState.Off, async service =>
+        {
+          await WaitReadyAsync(service);
+          Task Seen(string frame) => WaitAsync(() => File.Exists(Path.Combine(runtime.ScriptsRoot, frame)));
+          service.PreviewWallpaper(0, null);
+          await Seen("reveal 75 0 -");
+          service.PreviewWallpaper(0, null);
+          service.PreviewWallpaper(100, 0);
+          await Seen("reveal 75 100 0");
+          service.PreviewGlassTransparency(0);
+          await Seen("reveal 0 100 0");
+          service.PreviewWallpaper(null, 100);
+          await Seen("reveal 0 - 100");
+          try { service.PreviewWallpaper(-1, 0); throw new InvalidOperationException("Negative mix."); }
+          catch (ArgumentOutOfRangeException) { }
+          try { service.PreviewWallpaper(0, 101); throw new InvalidOperationException("Invalid panel value."); }
+          catch (ArgumentOutOfRangeException) { }
+          service.ClearWallpaperPreview();
+          await Seen("reveal 0 - -");
+          await service.TurnOffGlassAsync();
+        });
+      await Test("mixing conflicts with a pause lease", Mixing + Wallpaper, GlassState.Unconfirmed);
+      await Test("mixing cannot follow a pause lease", Wallpaper + Mixing, GlassState.Unconfirmed);
+      await Test("mixing conflicts with a separate connection", Isolated + Mixing, GlassState.Unconfirmed,
+        allowSeparateWindow: true);
+      await Test("mixing must precede ready", Ready + Mixing, GlassState.Unconfirmed);
+      await Test("duplicate mixing refused", Mixing + Mixing, GlassState.Unconfirmed);
       await Test("cancel leaves session running", Isolated + Ready + WaitForStop + Restored, GlassState.Off, async service =>
       {
         await WaitReadyAsync(service);
@@ -314,6 +358,32 @@ internal static class GlassControllerTests
         }
       }
     }
+  }
+
+  private static void CheckSceneBinding()
+  {
+    const string port = "GPT_PRISM_SCENE_PORT", hash = "GPT_PRISM_SCENE_URL_SHA256";
+    var info = new System.Diagnostics.ProcessStartInfo();
+    info.Environment[port] = "1234";
+    info.Environment[hash] = "leftover";
+    GlassController.BindScene(info, null);
+    if (info.Environment.ContainsKey(port) || info.Environment.ContainsKey(hash))
+      throw new InvalidOperationException("Inherited a stale scene binding.");
+    var source = $"http://127.0.0.1:2345/{new string('a', 48)}/stream.mp4";
+    GlassController.BindScene(info, new Uri(source));
+    if (info.Environment[port] != "2345" || info.Environment[hash] !=
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(source))) ||
+        info.ArgumentList.Count != 0)
+      throw new InvalidOperationException("Scene binding must use the port and a digest only.");
+    foreach (var invalid in new[] { source.Replace("127.0.0.1", "localhost"), source + "?query",
+      source.Replace("2345", "80"), source.Replace("/stream.mp4", "/wrong.mp4") })
+    {
+      try { GlassController.BindScene(info, new Uri(invalid)); throw new InvalidOperationException("Invalid scene accepted."); }
+      catch (InvalidDataException) { }
+      if (info.Environment.ContainsKey(port) || info.Environment.ContainsKey(hash))
+        throw new InvalidOperationException("Invalid scene kept a previous binding.");
+    }
+    Console.WriteLine("PASS Glass workers bind only manager scene streams without inheriting endpoints");
   }
 
   private static async Task CheckConnectionAsync(RuntimeProvisioner runtime)
@@ -936,6 +1006,15 @@ internal static class GlassControllerTests
       await CheckAsync(false);
     }
     Console.WriteLine("PASS startup skips ResolveScene for missing, blank, image and video themes");
+
+    var paused = Path.Combine(root.FullName, "paused");
+    File.WriteAllText(path, """{"schemaVersion":1,"image":"cover.png","media":{"type":"scene"}}""");
+    File.WriteAllText(paused, "user");
+    await CheckAsync(false);
+    if (File.ReadAllText(paused) != "user") throw new InvalidOperationException("Pause marker changed.");
+    File.Delete(paused);
+    await CheckAsync(true);
+    Console.WriteLine("PASS startup leaves paused scenes idle and preserves the user pause");
 
     foreach (var theme in new[]
     {

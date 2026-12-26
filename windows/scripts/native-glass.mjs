@@ -9,21 +9,39 @@ import { browserIdFromVersion, selectorFor, validatedDebuggerUrl } from "./injec
 
 const main = selectorFor("shell-main");
 const backing = "[data-app-shell-workspace-row] [data-app-shell-surface-backing]";
-const panels = [
-  main, selectorFor("home-route"), selectorFor("thread-surface"), selectorFor("left-panel"),
-  selectorFor("header-tint"), selectorFor("floating-dock"), '[data-app-shell-titlebar="true"]',
+const shellPanels = [
+  main, selectorFor("home-route"), selectorFor("thread-surface"),
+  selectorFor("header-tint"), '[data-app-shell-titlebar="true"]',
   "[data-app-shell-workspace-row]", 'nav[class*="sidebar-rail"]',
   ".messaging-root.messaging-embedded:not([data-floating])",
   ".messaging-embedded:not([data-floating]) .thread-pane",
   `${main} :is(section, div, aside).bg-token-main-surface-primary`,
 ].join(", ");
+const panels = [shellPanels, selectorFor("left-panel"), selectorFor("floating-dock")].join(", ");
 const controls = ':is(dialog, [role="dialog"], [role="menu"], [role="listbox"], [popover], button, a, [role="button"], input, textarea, select)';
 const outsideControls = `:not(${controls}, ${controls} *)`;
 const exclude = `:is(${controls}, [contenteditable="true"], ${selectorFor("composer-chrome")}, [class*="ComposerLayoutBody"])`;
 const scope = 'html[data-codex-os="win32"]:not([data-dream-skin])';
+const mixScope = 'html[data-codex-os="win32"][data-dream-skin="active"][data-dream-ui="wallpaper-only"]';
 // On 26.1218 the opaque plate is a full-size ::before, even when the
 // backing itself reports transparent. Preserve the frame image and borders.
 const thread = `${main} ${selectorFor("thread-surface")}`;
+// Store 26.1218 puts the decorative fade beside the thread wrapper. Keep
+// the same narrow target as windows-shell.css when glass runs on its own.
+const threadTopFade = 'main[data-app-shell-main-surface] div[data-app-shell-fade="true"][aria-hidden="true"].pointer-events-none.absolute.inset-x-0.top-0:empty:has(~ div .thread-scroll-container)';
+// Inline writing blocks have a separate outline above the editor. Only the
+// empty first layer paints the card. Keep the sticky toolbar denser because
+// the text scrolls underneath its buttons.
+const writingBlock = `${thread} div[data-oai-writing-block-surface]`;
+const writingPlate = `${writingBlock} > div.absolute.inset-0.pointer-events-none:first-child:empty`;
+const writingHeader = `${writingBlock} > div.relative > header.sticky`;
+// The editor paints fenced text on the pre, not the code child. Layer the
+// original secondary surface over the card without fading text or selection.
+const writingCode = `${writingBlock} .ProseMirror pre:has(> code)`;
+// Standalone reply cards paint the same base and gradient on the shell,
+// sticky toolbar and its upper extension. Leave inline and user code alone.
+const replyCode = `${thread} div[data-code-block][data-markdown-copy="code-block"]:has(> [data-code-block-source]):not(:is([data-user-message-bubble], [data-oai-writing-block-surface], [contenteditable="true"]) *)${outsideControls}`;
+const replyCodeHeader = `${replyCode} > div.sticky[data-markdown-copy="exclude"]`;
 const composer = `${main} ${selectorFor("composer-chrome")}${outsideControls}`;
 const footer = `${thread} > div:has(> [data-thread-scroll-footer])${outsideControls}`;
 // After submitting a prompt the two-row layout can paint an opaque strip
@@ -40,23 +58,58 @@ const currentPage = ':not([data-app-shell-active-page="false"], [data-app-shell-
 const surfaces = { main: main + currentPage, backing: backing + currentPage };
 const sideTabs = `${main} aside [data-app-shell-tabs]`;
 const sidePanel = `${sideTabs} [data-app-shell-tab-panel-controller]`;
-const checks = { ...surfaces, scope, active: `#root [data-app-shell-active-page="true"]${currentPage}`,
+const checks = { ...surfaces, composer, active: `#root [data-app-shell-active-page="true"]${currentPage}`,
   homeInput: `${main} [data-home-feed-composer] [data-composer-markdown]${currentPage}`,
   mainTimeline: `${main} [data-app-shell-focus-area="main"] .thread-scroll-container[data-app-action-timeline-scroll]${currentPage}`,
   pane: `${sidePanel} [data-app-shell-pane-content-viewport]${currentPage}`,
   composerLayers: `:is(${composerLayers})${currentPage}`, footer: footer + currentPage };
-const rules = [
-  `${scope}, ${scope} body, ${scope} #root,
-    ${scope} :is(${panels}):not([data-app-shell-frame], [data-app-shell-surface-backing], ${exclude}, ${exclude} *),
-    ${clearLayers.map(layer => `${scope} ${layer}`).join(", ")}
-    { background-color: transparent !important; }`,
-  `${scope} ${backing}::before, ${scope} ${footer}::before, ${scope} ${footer}::after
-    { background-color: transparent !important; background-image: none !important; }`,
-  // Retain the host's color tokens, outline, text and controls. Only the
-  // card fill is mixed, so text and the insertion caret stay fully opaque.
-  `${scope} ${composer} { background-color: color-mix(in oklab, var(--color-background-composer, var(--composer-reply-background, Canvas)) 32%, transparent) !important; }`,
-  `${scope} ${thread} div.bg-user-message${outsideControls} { background-color: color-mix(in oklab, var(--color-background-user-message, Canvas) 46%, transparent) !important; }`,
-];
+
+function appearanceRules(scope, mix) {
+  const composerFill = mix
+    ? "rgb(from var(--color-background-composer, var(--composer-reply-background, Canvas)) r g b / var(--ds-card-alpha))"
+    : "color-mix(in oklab, var(--color-background-composer, var(--composer-reply-background, Canvas)) 32%, transparent)";
+  const rules = [
+    `${scope}, ${scope} body, ${scope} #root,
+      ${scope} :is(${mix ? shellPanels : panels}):not([data-app-shell-frame], [data-app-shell-surface-backing], ${exclude}, ${exclude} *),
+      ${clearLayers.map(layer => `${scope} ${layer}`).join(", ")}
+      { background-color: transparent !important; }`,
+    `${scope} ${backing}::before, ${scope} ${footer}::before, ${scope} ${footer}::after
+      { background-color: transparent !important; background-image: none !important; }`,
+    // Retain the host's color tokens, outline, text and controls. Only the
+    // card fill is mixed, so text and the insertion caret stay fully opaque.
+    `${scope} ${composer} { background-color: ${composerFill} !important; }`,
+    // The wallpaper renderer already owns the sidebar, cards and bubble fills.
+    ...mix ? [] : [`${scope} ${thread} div.bg-user-message${outsideControls} { background-color: color-mix(in oklab, var(--color-background-user-message, Canvas) 46%, transparent) !important; }`],
+    `${scope} ${writingPlate}${outsideControls} { background-color: color-mix(in srgb, var(--oai-wb-surface-primary, Canvas) 68%, transparent) !important; }`,
+    `${scope} ${writingHeader}${outsideControls} { background-color: color-mix(in srgb, var(--oai-wb-surface-primary, Canvas) 88%, transparent) !important; }`,
+    `${scope} ${writingCode}${outsideControls} { background-color: color-mix(in oklab, var(--oai-wb-surface-secondary, var(--color-surface, Canvas)) 48%, transparent) !important; }`,
+    `${scope} ${replyCode} { background-color: color-mix(in oklab, var(--color-surface-secondary, var(--color-surface, Canvas)) 48%, transparent) !important; background-image: none !important; }`,
+    // 38% over the 48% base gives the controls about 68% total coverage.
+    `${scope} ${replyCodeHeader}, ${scope} ${replyCodeHeader}::before { background-color: color-mix(in oklab, var(--color-surface, Canvas) 38%, transparent) !important; background-image: none !important; }`,
+    `${scope} ${threadTopFade} { background-image: none !important; }`,
+  ];
+  if (mix) {
+    // Paint the shell tint *under* the art. A 100% image must not be
+    // darkened by the glass slider. The watcher owns the video element.
+    rules.push(`${scope} body { isolation: isolate !important; background-image: none !important; }`);
+  }
+  if (mix === "image") {
+    // Reuse the renderer's fixed reveal cover as the image plane instead
+    // of fading the body or obscuring the desktop with a solid-color veil.
+    // When a preset occupies ::before the renderer moves its cover to ::after.
+    const art = `${scope}:not(:has(#codex-dream-skin-media))`;
+    const animated = ':is([data-dream-animation="aurora"], [data-dream-animation="starfield"])';
+    rules.push(`${art}:not(${animated}) body::before, ${art}${animated} body::after {
+      background-color: transparent !important;
+      background-image: var(--dream-skin-art) !important;
+      background-size: var(--dream-wallpaper-image-size, cover) !important;
+      background-position: var(--dream-wallpaper-position, center) !important;
+      background-repeat: no-repeat !important;
+      opacity: var(--dream-wallpaper-reveal) !important;
+    }`);
+  }
+  return rules;
+}
 
 // Serialized into the selected document only. No text, application data,
 // external CSS, permanent early script or cross-navigation state.
@@ -66,16 +119,61 @@ function surface(selectors) {
       location.host !== "-" || location.pathname !== "/index.html" ||
       [...new URLSearchParams(location.search).getAll("initialRoute"), location.hash.slice(1)]
         .some((route) => /^\/?(?:avatar-overlay|log-?in|auth|sign-?in|onboarding)(?:[/?#]|$)/i.test(route))) return false;
-  if (!(html.getAttribute("data-codex-os") === "win32" && !html.hasAttribute("data-dream-skin") &&
-    !window.__CODEX_DREAM_SKIN_STATE__ && !window.__CODEX_DREAM_SKIN_STYLE_SHEETS__?.size &&
-    !document.querySelector("#codex-dream-skin-media, #codex-dream-skin-style, #codex-dream-skin-chrome") &&
-    !document.querySelector('form[action*="login" i], form[action*="sign-in" i], form[action*="signin" i], input[type="password"]') &&
-    document.querySelector("#root"))) return false;
+  if (html.getAttribute("data-codex-os") !== "win32" ||
+      document.querySelector('form[action*="login" i], form[action*="sign-in" i], form[action*="signin" i], input[type="password"]') ||
+      !document.querySelector("#root")) return false;
+  const wallpaper = window.__CODEX_DREAM_SKIN_STATE__;
+  const registry = window.__CODEX_DREAM_SKIN_STYLE_SHEETS__;
+  let media;
+  if (selectors.mix) {
+    // The native owner authorizes exactly one active watcher and media type.
+    // Never adopt an old renderer without reversible previews, a full theme,
+    // a remote stream or an unrelated media element.
+    if (html.getAttribute("data-dream-skin") !== "active" || html.getAttribute("data-dream-ui") !== "wallpaper-only" ||
+        wallpaper?.ui !== "wallpaper-only" || wallpaper.config?.mediaType !== selectors.mix ||
+        !wallpaper.installToken || (!selectors.scenePort && wallpaper.config.streamUrl) || window.__CODEX_DREAM_SKIN_DISABLED__ ||
+        typeof wallpaper.previewWallpaperReveal !== "function" || typeof wallpaper.previewPanelTransparency !== "function" ||
+        document.getElementById("codex-dream-skin-chrome")) return false;
+    const style = document.getElementById("codex-dream-skin-style");
+    if (wallpaper.styleMode === "adopted") {
+      if (style || registry?.size !== 1 || !registry.has(wallpaper.styleSheet) ||
+          !document.adoptedStyleSheets.includes(wallpaper.styleSheet) || wallpaper.styleSheet.disabled) return false;
+    } else if (wallpaper.styleMode !== "style" || !style || style !== wallpaper.styleNode || registry?.size) return false;
+    media = document.getElementById("codex-dream-skin-media");
+    if (selectors.mix === "image") {
+      if (media || !wallpaper.artUrl?.startsWith("blob:") ||
+          html.style.getPropertyValue("--dream-skin-art").trim() !== `url("${wallpaper.artUrl}")`) return false;
+    } else {
+      if (wallpaper.config.transport !== "video" || media?.tagName !== "VIDEO" ||
+          media.parentElement !== document.body || media.error) return false;
+      if (selectors.scenePort) {
+        // The manager authorizes its exclusive loopback listener by port.
+        // Compare the secret URL inside the document only. The watcher
+        // owns both the MediaSource blob and its native video fallback.
+        const { streamUrl, mediaMime, wallpaperReveal } = wallpaper.config;
+        const endpoint = typeof streamUrl === "string" &&
+          /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/[0-9a-f]{48}\/stream\.mp4$/.exec(streamUrl);
+        if (!endpoint || Number(endpoint[1]) !== selectors.scenePort || mediaMime !== "video/mp4") return false;
+        const owner = window.__CODEX_DREAM_SKIN_STREAM_OWNER__;
+        if (wallpaper.mediaUrl === null) {
+          // Hiding the window or dragging to zero releases the transport,
+          // but retains the watcher's video element and its preview state.
+          if ((!document.hidden && wallpaperReveal !== 0) || owner || media.src !== "") return false;
+        } else {
+          const mode = wallpaper.streamStats?.status;
+          if (owner?.token !== wallpaper.installToken || media.src !== wallpaper.mediaUrl ||
+              (mode === "direct" ? media.src !== streamUrl :
+                !["connecting", "streaming"].includes(mode) || !media.src.startsWith("blob:"))) return false;
+        }
+      } else if (!wallpaper.mediaUrl?.startsWith("blob:") || media.src !== wallpaper.mediaUrl) return false;
+    }
+  } else if (html.hasAttribute("data-dream-skin") || wallpaper || registry?.size ||
+      document.querySelector("#codex-dream-skin-media, #codex-dream-skin-style, #codex-dream-skin-chrome")) return false;
   const visible = (selector) => [...document.querySelectorAll(selector)]
     .filter(node => node.checkVisibility({ visibilityProperty: true }));
   const main = visible(selectors.main);
   const backings = visible(selectors.backing);
-  return main.length && backings.length ? { main, backings } : false;
+  return main.length && backings.length ? { main, backings, wallpaper, media } : false;
 }
 
 // Some Store builds keep the backing transparent and paint the main surface
@@ -83,6 +181,9 @@ function surface(selectors) {
 // Only resolve colors from the shell layers we actually clear.
 function shellColor(surface) {
   if (!surface) return null;
+  // A managed wallpaper has already cleared the shell. Resolve the same
+  // native surface token its static cover uses, without lifting its sheet.
+  if (surface.wallpaper) return "rgb(from var(--codex-base-surface, var(--color-surface, Canvas)) r g b / 1)";
   const backing = surface.backings[0];
   for (const [node, pseudo] of [[backing], [surface.main[0]], [backing, "::before"]]) {
     if (!node) continue;
@@ -96,9 +197,17 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
   if (key in document) return false;
   let active = true;
   const html = document.documentElement;
-  const current = () => active && html === document.documentElement && findSurface(selectors);
-  const base = current();
+  const base = findSurface(selectors);
   if (!base) return false;
+  const { wallpaper } = base;
+  const owner = wallpaper?.installToken;
+  const streamUrl = wallpaper?.config.streamUrl;
+  const sameInstall = () => wallpaper?.installToken === owner && wallpaper?.config?.streamUrl === streamUrl;
+  const current = () => {
+    if (!active || html !== document.documentElement) return false;
+    const node = findSurface(selectors);
+    return node && node.wallpaper === wallpaper && sameInstall() && node;
+  };
   const sheet = new CSSStyleSheet();
   for (const rule of selectors.rules) sheet.insertRule(rule, sheet.cssRules.length);
   const tintIndex = sheet.cssRules.length;
@@ -107,8 +216,8 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
   // through both layers is 0.75 * (percent / 75). Above it only the content
   // backing changes, leaving the title bar and sidebar readable.
   let originalColor, tintPending = false;
-  const backingOpacity = (percent) => 100 - Math.max(percent, 75);
-  const rootOpacity = (percent) => Math.max(0, 100 - percent * 100 / 75);
+  const backingOpacity = (percent) => wallpaper ? 0 : 100 - Math.max(percent, 75);
+  const rootOpacity = (percent) => wallpaper ? 100 - percent : Math.max(0, 100 - percent * 100 / 75);
   function setTint(index, selector, color, opacity) {
     const tint = `color-mix(in oklab, ${color} ${opacity}%, transparent)`;
     if (!CSS.supports("background-color", tint)) return false;
@@ -121,7 +230,7 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
     if (originalColor !== color || backingOpacity(reveal) !== backingOpacity(percent)) {
       if (!setTint(tintIndex, `${selectors.scope} ${selectors.backing}`, color, backingOpacity(percent))) return false;
     }
-    if (percent < 75) {
+    if (rootOpacity(percent) > 0) {
       if (!setTint(tintIndex + 1, selectors.scope, color, rootOpacity(percent))) return false;
     } else if (sheet.cssRules[tintIndex + 1]) {
       sheet.deleteRule(tintIndex + 1);
@@ -145,6 +254,25 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
   if (!refreshTint(base)) return false;
   const concealed = '[hidden], [inert], [aria-hidden="true"], [data-app-shell-tab-panel-controller][data-state="inactive"]';
   const visible = node => node.checkVisibility({ visibilityProperty: true }) && !node.closest(concealed);
+  let art = null, panel = null;
+  function preview(nextArt, nextPanel) {
+    if (nextArt === undefined && nextPanel === undefined) return true;
+    const valid = value => value === null || (Number.isInteger(value) && value >= 0 && value <= 100);
+    if (!wallpaper || !valid(nextArt) || !valid(nextPanel)) return false;
+    // Keep the renderer's own playback policy (including stopping at 0%).
+    // Clearing a preview reveals the latest committed value, not a snapshot.
+    if (nextArt !== art) {
+      art = nextArt;
+      const value = art === null ? null : art / 100;
+      if (wallpaper.previewWallpaperReveal(value) !== value) return false;
+    }
+    if (nextPanel !== panel) {
+      panel = nextPanel;
+      const value = panel === null ? null : panel / 100;
+      if (wallpaper.previewPanelTransparency(value) !== value) return false;
+    }
+    return true;
+  }
 
   function applied(surface, checkPanels = true) {
     const alpha = (color) => {
@@ -156,6 +284,20 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
     if (!surface.main.every(node => matches(node, 0)) ||
         !surface.backings.every(node => matches(node, backingOpacity(reveal))) ||
         !matches(html, rootOpacity(reveal))) return false;
+    if (wallpaper) {
+      const animated = ["aurora", "starfield"].includes(html.getAttribute("data-dream-animation"));
+      const layer = surface.media ? getComputedStyle(surface.media) :
+        getComputedStyle(document.body, animated ? "::after" : "::before");
+      const expected = art === null ? Number(html.style.getPropertyValue("--dream-wallpaper-reveal")) : art / 100;
+      if (!(expected >= 0 && expected <= 1 && Math.abs(Number(layer.opacity) - expected) < 0.004) ||
+          layer.position !== "fixed" || layer.pointerEvents !== "none") return false;
+      if (checkPanels) {
+        const body = getComputedStyle(document.body);
+        if (alpha(body.backgroundColor) !== 0 || body.backgroundImage !== "none" ||
+            (!surface.media && (layer.content === "none" || alpha(layer.backgroundColor) !== 0 ||
+              layer.backgroundImage !== `url("${wallpaper.artUrl}")`))) return false;
+      }
+    }
     // Inspect secondary painters on adoption, theme changes and periodic
     // renewals. A slider tick only changes the two tint rules.
     if (!checkPanels) return true;
@@ -166,7 +308,12 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
     };
     if (!surface.backings.every(node => exposed(node, "::before"))) return false;
     for (const layer of document.querySelectorAll(selectors.composerLayers)) {
-      if (visible(layer) && !exposed(layer)) return false;
+      if (!visible(layer) || exposed(layer)) continue;
+      // The panel slider can explicitly request a solid input card. This
+      // exception never applies to the footer, its fade or the inner editor.
+      if (!wallpaper || !layer.matches(selectors.composer) ||
+          Number(getComputedStyle(html).getPropertyValue("--ds-card-alpha")) !== 1 ||
+          getComputedStyle(layer).backgroundImage !== "none") return false;
     }
     for (const bar of document.querySelectorAll(selectors.footer)) {
       if (visible(bar) && (!exposed(bar) || !exposed(bar, "::before") || !exposed(bar, "::after"))) return false;
@@ -552,6 +699,9 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
     try {
       // Even if the list was made read-only after adoption, stop painting.
       sheet.disabled = true;
+      if (wallpaper && wallpaper === window.__CODEX_DREAM_SKIN_STATE__ && sameInstall()) {
+        preview(null, null);
+      }
       if (document.adoptedStyleSheets.includes(sheet)) {
         document.adoptedStyleSheets = document.adoptedStyleSheets.filter((other) => other !== sheet);
         if (document.adoptedStyleSheets.includes(sheet)) return false;
@@ -577,7 +727,7 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
       ended.resolve(false);
     }
   }
-  function renew(requested) {
+  function renew(requested, nextArt, nextPanel) {
     if (!active) return false;
     try {
       const percent = requested === undefined ? reveal : requested;
@@ -587,6 +737,7 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
       if (document[key] === state && document.adoptedStyleSheets.includes(sheet) && !sheet.disabled && node &&
           Number.isInteger(percent) && percent >= 0 && percent <= 100 &&
           (requested !== undefined || !tintPending || refreshTint(node)) &&
+          preview(nextArt, nextPanel) &&
           (percent === reveal || paint(originalColor, percent)) && applied(node, requested === undefined)) {
         // A killed worker cannot run finally. Expire the CSS without reapplying
         // it, even when the renderer survives the lost connection.
@@ -609,7 +760,7 @@ function install(key, token, selectors, reveal, findSurface, resolveColor) {
     window.addEventListener("click", sidebarClick, true);
     window.addEventListener("message", surfaceMessage, true);
     observer.observe(html, { attributes: true,
-      attributeFilter: ["data-dream-skin", "data-codex-os", "class", "data-theme", "data-color-theme"] });
+      attributeFilter: ["data-dream-skin", "data-dream-ui", "data-codex-os", "class", "data-theme", "data-color-theme"] });
     pages.observe(html, { attributes: true, childList: true, subtree: true, attributeFilter: ["data-app-shell-active-page"] });
     observePanes();
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
@@ -625,14 +776,37 @@ function checkedPercent(percent) {
   return percent;
 }
 
-export function glassExpressions(transparency = 75) {
+// The watcher's load fallback can replace an early scene installation with
+// the same revision 250 ms after load. Do not bind a lease to the first
+// installToken. Keep the entire identity comparison in this document.
+async function stableScene(eligible) {
+  if (document.readyState !== "complete" || !eligible()) return false;
+  const state = window.__CODEX_DREAM_SKIN_STATE__;
+  const { installToken, revision, config: { streamUrl } } = state;
+  await new Promise(resolve => setTimeout(resolve, 450));
+  return state === window.__CODEX_DREAM_SKIN_STATE__ && state.installToken === installToken &&
+    state.revision === revision && state.config?.streamUrl === streamUrl && eligible();
+}
+
+export function glassExpressions(transparency = 75, mix = undefined) {
+  let scenePort;
+  if (typeof mix === "string" && /^scene:[1-9]\d{3,4}$/.test(mix)) {
+    scenePort = Number(mix.slice(6));
+    if (scenePort < 1024 || scenePort > 65535) throw new RangeError("Invalid scene port");
+    mix = "video";
+  }
+  if (mix !== undefined && mix !== "image" && mix !== "video") throw new RangeError("Invalid wallpaper");
+  const root = mix ? mixScope : scope;
+  const options = { ...checks, mix, scenePort, scope: root, rules: appearanceRules(root, mix) };
   const key = 'Symbol.for("gpt-prism.native-glass.v1")';
   const id = JSON.stringify(randomUUID());
   const invoke = (operation) => `(() => { const s = document[${key}];
     return s?.token === ${id} && s.${operation}; })()`;
+  const preflight = `!(${key} in document) && !!(${shellColor})((${surface})(${JSON.stringify({ ...surfaces, mix, scenePort })}))`;
   return {
-    preflight: `!(${key} in document) && !!(${shellColor})((${surface})(${JSON.stringify(surfaces)}))`,
-    install: `(${install})(${key}, ${id}, ${JSON.stringify({ ...checks, rules })}, ${checkedPercent(transparency)}, ${surface}, ${shellColor})`,
+    preflight,
+    startup: scenePort ? `(${stableScene})(() => ${preflight})` : preflight,
+    install: `(${install})(${key}, ${id}, ${JSON.stringify(options)}, ${checkedPercent(transparency)}, ${surface}, ${shellColor})`,
     // The monotonic timeout stays in the renderer. Use the common local wall
     // clock only for ordering the owner's confirmation and DOM activation.
     watch(confirmedAt) {
@@ -647,8 +821,12 @@ export function glassExpressions(transparency = 75) {
     confirmNav: invoke("confirmNavigation()"),
     firstSettle: invoke("firstChallenge(true)"),
     renew: invoke("renew()"),
-    reveal(percent) {
-      return invoke(`renew(${checkedPercent(percent)})`);
+    reveal(percent, art, panel) {
+      const value = checkedPercent(percent);
+      if (art === undefined && panel === undefined) return invoke(`renew(${value})`);
+      if (!mix) throw new RangeError("No wallpaper");
+      const optional = n => n === null ? null : checkedPercent(n);
+      return invoke(`renew(${value},${optional(art)},${optional(panel)})`);
     },
     ended: invoke("ended"),
     restore: invoke("release()"),
@@ -657,7 +835,8 @@ export function glassExpressions(transparency = 75) {
 
 function binding(line) {
   const value = JSON.parse(line);
-  if (!value || !["browser,page,port", "browser,page,port,transparency"].includes(Object.keys(value).sort().join(",")) ||
+  if (!value || !["browser,page,port", "browser,page,port,transparency", "browser,mix,page,port",
+      "browser,mix,page,port,transparency"].includes(Object.keys(value).sort().join(",")) ||
       !Number.isInteger(value.port) || value.port < 1024 || value.port > 65535 ||
       ![value.browser, value.page].every((id) => typeof id === "string" &&
         /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$/.test(id))) throw new Error();
@@ -747,9 +926,10 @@ async function openPage(target, lost, script) {
 
 // The Store shell can paint after its window appears. Recheck only the
 // bound page. No stylesheet, observer or other page state exists yet.
-async function waitForSurface(page, probe, cancelled) {
-  const deadline = performance.now() + 5000;
-  for (let attempt = 0; attempt < 11; attempt++) {
+async function waitForSurface(page, probe, cancelled, mix) {
+  const timeout = mix ? 10000 : 5000;
+  const deadline = performance.now() + timeout;
+  for (let attempt = 0; attempt <= timeout / 500; attempt++) {
     const left = deadline - performance.now();
     if (left <= 0) return;
     const ready = await Promise.race([page.evaluate(probe, false, Math.min(left, 4000)), cancelled]);
@@ -765,7 +945,7 @@ function isNavigation(value) {
 export async function runGlass(input, emit, checkSurface = false) {
   const first = Promise.withResolvers();
   const end = Promise.withResolvers();
-  let script, page, renew, attempted = false, installed = false;
+  let script, page, renew, mix, attempted = false, installed = false;
   let buffer = "";
   let received = false, stopped;
   let queued, updating = false;
@@ -782,9 +962,9 @@ export async function runGlass(input, emit, checkSurface = false) {
     updating = true;
     try {
       do {
-        const percent = queued;
+        const request = queued;
         queued = undefined;
-        const expression = percent === undefined ? script.renew : script.reveal(percent);
+        const expression = request === undefined ? script.renew : script.reveal(...request);
         if (!await page.evaluate(expression)) return close("lost");
       } while (!stopped && queued !== undefined);
     } catch { close("lost"); }
@@ -873,9 +1053,10 @@ export async function runGlass(input, emit, checkSurface = false) {
         void checkPage(line === "settle", line === "confirm-nav");
         continue;
       }
-      const match = /^reveal (0|[1-9][0-9]?|100)$/.exec(line);
-      if (!installed || !match) return invalid();
-      queued = Number(match[1]);
+      const match = /^reveal (0|[1-9][0-9]?|100)(?: (-|0|[1-9][0-9]?|100) (-|0|[1-9][0-9]?|100))?$/.exec(line);
+      if (!installed || !match || (!mix && match[2] !== undefined)) return invalid();
+      queued = match[2] === undefined ? [Number(match[1])] :
+        match.slice(1).map(value => value === "-" ? null : Number(value));
     }
     if (queued !== undefined) void update();
   };
@@ -888,10 +1069,11 @@ export async function runGlass(input, emit, checkSurface = false) {
   let result = "failed";
   try {
     const target = binding(await first.promise);
-    script = glassExpressions(target.transparency);
+    mix = target.mix;
+    script = glassExpressions(target.transparency, mix);
     if (!stopped) page = await openPage(target, () => close("lost"), script);
     if (!stopped) {
-      const ready = await waitForSurface(page, script.preflight, end.promise);
+      const ready = await waitForSurface(page, script.startup, end.promise, mix);
       if (!stopped && checkSurface && ready === true) {
         result = "eligible";
       } else if (!stopped && ready === true) {

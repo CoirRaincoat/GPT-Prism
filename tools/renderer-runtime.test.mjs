@@ -1542,6 +1542,52 @@ export async function runRendererRuntimeTest(assetRoot) {
   assert.equal(wallpaperStaticReveal.window.__CODEX_DREAM_SKIN_STATE__.setWallpaperReveal(0.8), 0.8);
   assert.equal(wallpaperStaticReveal.rootStyle.values.get("--dream-wallpaper-reveal"), "0.80");
   assert.equal(wallpaperStaticReveal.rootStyle.values.get("--dream-wallpaper-cover"), "20%");
+  const live = wallpaperStaticReveal.window.__CODEX_DREAM_SKIN_STATE__;
+  const probeStyle = wallpaperStaticReveal.rootStyle.values;
+  assert.equal(live.previewWallpaperReveal(0, "wallpaper"), 0);
+  assert.equal(live.config.wallpaperReveal, 0);
+  assert.equal(live.previewWallpaperReveal(0.42), 0.42);
+  assert.equal(live.previewPanelTransparency(0.25), 0.25);
+  assert.equal(probeStyle.get("--ds-user-surface-alpha"), "0.75");
+  // An in-flight save and the end of an earlier drag cannot clobber glass.
+  live.setWallpaperReveal(0.61);
+  live.setPanelTransparency(0.65);
+  live.previewWallpaperReveal(null, "wallpaper");
+  live.previewWallpaperReveal(-1);
+  live.previewPanelTransparency(2);
+  live.previewPanelTransparency(0, "__proto__");
+  assert.equal(probeStyle.get("--dream-wallpaper-reveal"), "0.42");
+  assert.equal(probeStyle.get("--ds-user-surface-alpha"), "0.75");
+  live.previewWallpaperReveal(null);
+  live.previewPanelTransparency(null);
+  assert.equal(probeStyle.get("--dream-wallpaper-reveal"), "0.61");
+  assert.equal(probeStyle.get("--ds-user-surface-alpha"), "0.35");
+  live.setPanelTransparency(null);
+  assert.equal(probeStyle.has("--ds-user-surface-alpha"), false);
+  // With pseudo-element animations the whole document keeps the persisted
+  // value during a drag. The same effect is reused and cancelled on release.
+  const host = wallpaperStaticReveal.context.document.body;
+  let effectValue, activeEffect, cancelled = 0;
+  host.animate = (frames, options) => {
+    assert.equal(options.pseudoElement, "::before");
+    const effect = { target: host, pseudoElement: options.pseudoElement,
+      setKeyframes(next) { effectValue = next[0]["--dream-wallpaper-reveal"]; } };
+    effect.setKeyframes(frames);
+    activeEffect = { effect, pause() {}, cancel() { cancelled++; } };
+    return activeEffect;
+  };
+  wallpaperStaticReveal.context.getComputedStyle = () => ({ getPropertyValue: () => effectValue });
+  live.previewWallpaperReveal(0.42);
+  const firstEffect = activeEffect;
+  live.previewWallpaperReveal(0.31);
+  assert.equal(activeEffect, firstEffect);
+  assert.equal(effectValue, "0.31");
+  assert.equal(live.config.wallpaperReveal, 0.31);
+  assert.equal(probeStyle.get("--dream-wallpaper-reveal"), "0.61");
+  live.setWallpaperReveal(0.45);
+  live.previewWallpaperReveal(null);
+  assert.equal(cancelled, 1);
+  assert.equal(probeStyle.get("--dream-wallpaper-reveal"), "0.45");
 
   const explicitFull = makeFixture({ nativeAppearance: "dark" });
   const explicitFullResult = vm.runInNewContext(
@@ -2093,6 +2139,41 @@ export async function runRendererRuntimeTest(assetRoot) {
       opacity: 1,
     },
   };
+
+  // Zero reveal and window occlusion tear down the stream. The next
+  // visible frame must be eligible even before the first append completes.
+  const mixedScene = makeFixture({ nativeAppearance: "dark" });
+  const mixedStub = makeStreamStub(mixedScene);
+  mixedStub.mode = "up-hang";
+  vm.runInNewContext(mixedScene.payloadFor({ ...streamTheme, ui: "wallpaper-only" }), mixedScene.context);
+  const mixed = mixedScene.window.__CODEX_DREAM_SKIN_STATE__;
+  const mixedVideo = mixedScene.videoElements[0];
+  const originalStream = mixed.mediaUrl;
+  assert.equal(mixed.previewWallpaperReveal(0), 0);
+  assert.equal(mixed.mediaUrl, null);
+  assert.equal(mixedVideo.src, "");
+  assert.equal(mixedScene.window.__CODEX_DREAM_SKIN_STREAM_OWNER__, null);
+  assert.equal(mixed.previewWallpaperReveal(0.01), 0.01);
+  assert.ok(mixed.mediaUrl?.startsWith("blob:"), "Resuming a cancelled stream must bypass failed-load backoff.");
+  assert.notEqual(mixed.mediaUrl, originalStream);
+  mixedScene.document.hidden = true;
+  mixed.visibilityHandler();
+  assert.equal(mixed.mediaUrl, null);
+  mixed.previewWallpaperReveal(0.67);
+  mixed.setWallpaperReveal(0.54);
+  assert.equal(mixed.mediaUrl, null, "A hidden window cannot be revived by an opacity change.");
+  mixedScene.document.hidden = false;
+  mixed.visibilityHandler();
+  const resumed = mixed.mediaUrl;
+  assert.ok(resumed?.startsWith("blob:"));
+  assert.equal(mixedVideo.src, resumed);
+  assert.equal(mixedScene.window.__CODEX_DREAM_SKIN_STREAM_OWNER__.token, mixed.installToken);
+  mixed.previewWallpaperReveal(null);
+  assert.equal(mixed.config.wallpaperReveal, 0.54);
+  assert.equal(mixed.mediaUrl, resumed);
+  assert.equal(mixedVideo.paused, false);
+  assert.equal(mixedStub.fetchCalls, 3);
+  assert.equal(mixedScene.videoElements.length, 1);
 
   const streamRevival = makeFixture({ nativeAppearance: "dark" });
   const revivalStub = makeStreamStub(streamRevival);

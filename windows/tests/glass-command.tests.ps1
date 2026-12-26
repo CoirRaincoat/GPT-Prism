@@ -36,13 +36,14 @@ foreach ($case in @(
         throw 'An unrelated class, child or auxiliary window matched.'
     }
 }
+. (Join-Path $scripts 'glass-wallpaper.ps1')
 $parseErrors = $null
 $worker = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $scripts 'native-glass.ps1'), [ref]$null, [ref]$parseErrors)
 if ($parseErrors.Count) { throw 'Worker syntax error.' }
 foreach ($name in 'Select-PrismWindowMode','Complete-PrismWorker','Enter-PrismRenderer','Wait-PrismRenderer',
     'Stop-PrismRenderer','Start-PrismPageWatch','Receive-PrismPageEvent','Assert-PrismBinding','Wait-PrismResume','Invoke-PrismSession',
-    'Test-PrismProfileAvailable','Get-PrismBackgroundOwner','Close-PrismBackground','Test-PrismReleased',
+    'Get-PrismBackgroundOwner','Close-PrismBackground','Test-PrismReleased',
     'Request-PrismBackgroundExit') {
     $monitor = $worker.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -480,6 +481,37 @@ Invoke-PipeFixture {
     Send-Frame "reveal 75`n"
     Assert-Command 'invalid'
 }
+# Mixed frames are accepted only after the worker verifies a managed
+# wallpaper. A pending drag must not block a page repair or suppress stop.
+Invoke-PipeFixture {
+    if (!$pipe.MarkMixing({})) { throw 'Cancelled mix.' }
+    foreach ($line in 'reveal 0','reveal 100 100 100','reveal 75 0 0','reveal 22 - -',
+        'reveal 4 25 -','reveal 0 - 99','reveal 75 60 25') {
+        Send-Frame "$line`r`n"
+        if (!$pipe.Available.Wait(2000) -or !$pipe.CanRepairPage) { throw 'Invalid mix preview.' }
+        Assert-Command $line
+    }
+    Send-Frame (("reveal 75 100 0`n" * 200) + "stop`n")
+    if (!$pipe.Stopped.Wait(2000) -or $pipe.CanRepairPage) { throw 'Mix drag swallowed stop.' }
+    Assert-Command 'stop'
+}
+foreach ($bad in 'reveal - 10 20','reveal 20 -','reveal 1 101 2','reveal 9 - 101','reveal 0 -1 2',
+    'reveal 00 0 -','reveal 10 01 30','reveal 0 20 +1','reveal 1 2 3 4','reveal 100 100 1000',
+    'reveal 75 -- -','reveal 50 0.5 20','reveal 100 100 100stop','suspend','continue') {
+    Invoke-PipeFixture {
+        [void]$pipe.MarkMixing({})
+        Send-Frame "$bad`n"
+        Assert-Command 'invalid'
+        if ($pipe.CanRepairPage -or $pipe.Stopped.IsCompleted) { throw 'Invalid mix frame accepted.' }
+    }
+}
+foreach ($isolated in $true,$false) {
+    Invoke-PipeFixture {
+        [void]$pipe.MarkReady($isolated, {})
+        Send-Frame "reveal 75 60 25`n"
+        Assert-Command 'invalid'
+    }
+}
 foreach ($bad in @('', 'continue', 'suspend', 'resume 75', 'watch', 'pulse', 'page', 'moved', 'settle', 'settled',
     'REVEAL 75', 'reveal', 'reveal -1', 'reveal +1', 'reveal 00',
     'reveal 01', 'reveal 101', 'reveal 999', 'reveal 1.0', ' reveal 1', 'reveal 1 ', 'reveal  1',
@@ -762,6 +794,14 @@ function Test-PrismSession([string]$Scenario, [string]$Expected, [string]$Values
         $session = @{ Connected = $false; Clean = $true }
         $binding = @{ browser = 'browser'; port = 49333; page = 'target' }
         $current = $binding.Clone()
+        $mixing = $Scenario -like 'mix-*'
+        if ($mixing) {
+            $binding.mix = if ($Scenario -eq 'mix-image') { 'image' }
+              elseif ($Scenario -like 'mix-scene*') { 'scene:52310' } else { 'video' }
+            function Test-PrismSceneListener { return $Scenario -eq 'mix-scene' }
+            $mixWatcher = @{ HasExited = $Scenario -eq 'mix-exit' }
+            function Test-DreamSkinPaused { return $Scenario -eq 'mix-paused' }
+        }
         $client = @{ Id = 123; HasExited = $false }
         $handle = [IntPtr]25
         $frame = @{ Main = $handle }
@@ -1032,6 +1072,7 @@ function Test-PrismSession([string]$Scenario, [string]$Expected, [string]$Values
                 if ($request.page -cne 'target' -or $request.browser -cne 'browser' -or $request.port -ne 49333) {
                     throw 'Used another renderer binding.'
                 }
+                if ($request.mix -cne $binding.mix) { throw 'Wrong mix in renderer binding.' }
                 $requests.Add($request.transparency)
                 if ($Scenario -eq 'late') { $current.browser = 'another' }
                 $this.Reply.WriteLine('ready')
@@ -1074,6 +1115,11 @@ function Test-PrismSession([string]$Scenario, [string]$Expected, [string]$Values
                 if ($Scenario -in 'route-preview','route-wake-slider' -and $line -ceq 'reveal 41') {
                     $window.Previews++
                     if ($Scenario -eq 'route-preview') { $this.Reply.WriteLine('moved') }
+                    return $complete
+                }
+                if ($mixing -and $line -ceq 'reveal 75 60 25') {
+                    $window.Previews++
+                    Send-Frame "stop`n"
                     return $complete
                 }
                 $challenge = 'page'
@@ -1166,7 +1212,8 @@ function Test-PrismSession([string]$Scenario, [string]$Expected, [string]$Values
             if ($Status -ceq 'ready') {
                 if (!$window.Applied -or !$window.Watching -or !$window.Running) { throw 'Premature ready.' }
                 if ($navigation) { return }
-                if ($Scenario -eq 'managed') { Send-Frame "stop`n" }
+                if ($mixing) { Send-Frame "reveal 75 60 25`n" }
+                elseif ($Scenario -eq 'managed') { Send-Frame "stop`n" }
                 else { Send-Frame "suspend`n" }
             } elseif ($Status -ceq 'withdraw') {
                 if (!$nav.Written -or $window.Applied -or $window.Watching -or $window.Running -or
@@ -1198,7 +1245,7 @@ function Test-PrismSession([string]$Scenario, [string]$Expected, [string]$Values
                 else { Send-Frame "resume 100`n" }
             }
         }
-        $standalone = $Scenario -notin 'managed','route-managed','route-nav-same-managed'
+        $standalone = !$mixing -and $Scenario -notin 'managed','route-managed','route-nav-same-managed'
         $connect = $standalone -and $Scenario -ne 'legacy'
         $errorMessage = ''
         try { Invoke-PrismSession $pipe $window $binding 38 $session -Isolated:$standalone -ConnectOnly:$connect }
@@ -1229,7 +1276,7 @@ function Test-PrismSession([string]$Scenario, [string]$Expected, [string]$Values
             }
         }
         if ($window.Probes -ne $Probes -or $window.Repairs -ne $Repairs -or
-            $window.Previews -ne [int]($Scenario -in 'route-preview','route-wake-slider')) {
+            $window.Previews -ne [int]($Scenario -in 'route-preview','route-wake-slider','mix-image','mix-video','mix-scene')) {
             throw "Unexpected $Scenario activity ($($window.Probes) probes, $($window.Repairs) repairs)."
         }
         if ($Scenario -like 'route-wake*') {
@@ -1260,13 +1307,19 @@ function Test-PrismSession([string]$Scenario, [string]$Expected, [string]$Values
             $window.Checks -ne 2 -or $window.FastReads -lt 1 -or $window.FastReads -gt 23)) {
             throw 'Late second reset was not handled by bounded native reads.'
         }
-        if ($session.Connected -ne ($Scenario -ne 'during-probe') -or $session.Clean -ne $clean -or
+        if ($session.Connected -ne ($Scenario -notin 'during-probe','mix-exit','mix-paused','mix-scene-lost') -or $session.Clean -ne $clean -or
             $window.Restores -ne @($published | Where-Object { $_ -ceq 'ready' }).Count -or
             $window.Baselines -ne ($requests.Count - [int]!$connect) -or
             $window.Watching -or $window.Applied -or $window.Running) { throw "Invalid $Scenario recovery." }
     }
 }
 Test-PrismSession 'managed' 'ready' '38'
+Test-PrismSession 'mix-image' 'ready' '38'
+Test-PrismSession 'mix-video' 'ready' '38'
+Test-PrismSession 'mix-scene' 'ready' '38'
+Test-PrismSession 'mix-scene-lost' '' '38' 'wallpaper changed'
+Test-PrismSession 'mix-exit' '' '38' 'wallpaper changed'
+Test-PrismSession 'mix-paused' '' '38' 'wallpaper changed'
 Test-PrismSession 'legacy' 'ready,standby,ready,standby' '38,100'
 Test-PrismSession 'idle' 'owner 123,standby' ''
 Test-PrismSession 'cycle' 'owner 123,standby,ready,standby,ready,standby' '0,100'

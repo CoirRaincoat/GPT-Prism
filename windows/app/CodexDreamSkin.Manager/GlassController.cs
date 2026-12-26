@@ -33,6 +33,7 @@ internal sealed class GlassController
   // A new handshake requires the previous reply. Never drop a control frame.
   private readonly object _gate = new();
   private bool _previewQueued;
+  private (int? Reveal, int? Panel) _mix;
   // Shared by the previews for one activation. Suspending wakes the writer
   // without cancelling the connection or running pipe I/O on the UI thread.
   private TaskCompletionSource _suspending = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,6 +54,7 @@ internal sealed class GlassController
   private readonly TimeSpan _exitTimeout;
   private readonly bool _allowSeparateWindow;
   private readonly bool _connectOnly;
+  private readonly Uri? _ownedStream;
   private readonly DreamSkinService.RestartWindow? _restart;
   private readonly CancellationToken _restartCancellation;
   private int _processId, _port, _workerPid;
@@ -61,10 +63,13 @@ internal sealed class GlassController
   private volatile bool _retry;
   private volatile bool _established;
   private volatile bool _wallpaper;
+  private volatile bool _mixing;
   private volatile bool _isolated;
   private volatile GlassState _state = GlassState.Requested;
 
   public bool PausedWallpaper => _wallpaper;
+  private bool ManagedWallpaper => _wallpaper || _mixing;
+  public bool Mixing => _mixing && State == GlassState.Ready;
   public bool Isolated => _isolated;
   // Until the helper has reported a verified managed window, restoration
   // must not fall through to the upstream wallpaper/backup recovery scripts.
@@ -115,17 +120,19 @@ internal sealed class GlassController
   public GlassController(RuntimeProvisioner runtime, Func<CancellationToken, Task> pauseScene, Action changed,
     TimeSpan? exitTimeout = null, Func<int>? transparency = null, bool allowSeparateWindow = false,
     bool connectOnly = false, DreamSkinService.RestartWindow? restart = null,
-    CancellationToken restartCancellation = default, Func<CancellationToken, Task>? previewDelay = null)
+    CancellationToken restartCancellation = default, Func<CancellationToken, Task>? previewDelay = null,
+    Uri? ownedStream = null)
   {
     if (connectOnly && !allowSeparateWindow)
       throw new ArgumentException("Connecting requires permission to open a separate window.", nameof(connectOnly));
     _pauseScene = pauseScene;
     _changed = changed;
     _transparency = transparency ?? (() => GlassPreferences.DefaultTransparency);
-    _previewDelay = previewDelay ?? (token => Task.Delay(50, token));
+    _previewDelay = previewDelay ?? (token => Task.Delay(_mixing ? 8 : 50, token));
     _exitTimeout = exitTimeout ?? TimeSpan.FromSeconds(25);
     _allowSeparateWindow = allowSeparateWindow;
     _connectOnly = connectOnly;
+    _ownedStream = ownedStream;
     if (restart != null && (!connectOnly || restart.OriginalPid <= 0)) throw new ArgumentException(nameof(restart));
     _restart = restart;
     _restartCancellation = restartCancellation;
@@ -137,11 +144,26 @@ internal sealed class GlassController
 
   public void RequestPreview()
   {
+    lock (_gate) QueuePreview();
+  }
+
+  // A null channel follows the current theme. A visit to the drawer alone
+  // must never replace a saved panel preference with the thumb's default.
+  public void RequestMixPreview(int? reveal, int? panel)
+  {
+    if (reveal is < 0 or > 100 || panel is < 0 or > 100) throw new ArgumentOutOfRangeException();
     lock (_gate)
     {
-      if (State == GlassState.Ready && !_previewQueued)
-        _previewQueued = _commands.Writer.TryWrite(Command.Reveal);
+      if (!Mixing) return;
+      _mix = (reveal, panel);
+      QueuePreview();
     }
+  }
+
+  private void QueuePreview()
+  {
+    if (State == GlassState.Ready && !_previewQueued)
+      _previewQueued = _commands.Writer.TryWrite(Command.Reveal);
   }
 
   public bool TrySuspend() => TrySwitch(GlassState.Ready, Command.Suspend);
@@ -241,7 +263,24 @@ internal sealed class GlassController
     }
     info.Environment["PATH"] = Path.GetDirectoryName(runtime.NodePath) + Path.PathSeparator +
       info.Environment["PATH"];
+    BindScene(info, _ownedStream);
     return info;
+  }
+
+  internal static void BindScene(ProcessStartInfo info, Uri? stream)
+  {
+    const string port = "GPT_PRISM_SCENE_PORT", digest = "GPT_PRISM_SCENE_URL_SHA256";
+    // Do not inherit a stale endpoint or expose the bearer URL to the worker.
+    info.Environment.Remove(port);
+    info.Environment.Remove(digest);
+    if (stream is null) return;
+    if (!stream.IsAbsoluteUri || stream.Scheme != Uri.UriSchemeHttp || stream.Host != "127.0.0.1" ||
+        stream.Port < 1024 || stream.UserInfo.Length != 0 || stream.Query.Length != 0 || stream.Fragment.Length != 0 ||
+        !System.Text.RegularExpressions.Regex.IsMatch(stream.AbsolutePath, @"\A/[a-f0-9]{48}/stream\.mp4\z"))
+      throw new InvalidDataException();
+    info.Environment[port] = stream.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    info.Environment[digest] = Convert.ToHexString(
+      System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(stream.AbsoluteUri)));
   }
 
   private async Task<GlassState> RunAsync(RuntimeProvisioner runtime)
@@ -302,6 +341,8 @@ internal sealed class GlassController
     // Reconcile a custom first frame with the latest slider position on
     // ready, even if the user moved back to the default during startup.
     int? sent = initialTransparency == GlassPreferences.DefaultTransparency ? initialTransparency : null;
+    (int? Reveal, int? Panel) sentMix = default;
+    static string ChannelValue(int? value) => value?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-";
     try
     {
       while (!cancellation.IsCancellationRequested)
@@ -327,16 +368,21 @@ internal sealed class GlassController
           continue;
         }
         Task suspending;
+        (int? Reveal, int? Panel) mix;
         lock (_gate)
         {
           _previewQueued = false;
           if (State != GlassState.Ready) continue;
           suspending = _suspending.Task;
+          mix = _mix;
         }
         var percent = ReadTransparency();
-        if (percent == sent || State != GlassState.Ready) continue;
-        writer.WriteLine(FormattableString.Invariant($"reveal {percent}"));
+        if ((percent == sent && mix == sentMix) || State != GlassState.Ready) continue;
+        writer.WriteLine(_mixing
+          ? FormattableString.Invariant($"reveal {percent} {ChannelValue(mix.Reveal)} {ChannelValue(mix.Panel)}")
+          : FormattableString.Invariant($"reveal {percent}"));
         sent = percent;
+        sentMix = mix;
         var next = await Task.WhenAny(_previewDelay(cancellation), suspending);
         await next;
       }
@@ -421,7 +467,7 @@ internal sealed class GlassController
           requested = true;
           break;
         case "no-window" or "unmanaged" or "multiple-windows"
-            when requested && !_connectOnly && !_isolated && !_wallpaper && !_established && !restored && result == GlassState.Off:
+            when requested && !_connectOnly && !_isolated && !ManagedWallpaper && !_established && !restored && result == GlassState.Off:
           result = line switch
           {
             "unmanaged" => GlassState.Unmanaged,
@@ -441,11 +487,11 @@ internal sealed class GlassController
           }
           if (!_commands.Writer.TryWrite(Command.Continue)) throw new InvalidDataException();
           break;
-        case "profile-busy" when _allowSeparateWindow && requested && !_isolated && !_wallpaper &&
+        case "profile-busy" when _allowSeparateWindow && requested && !_isolated && !ManagedWallpaper &&
             !_established && !restored && result == GlassState.Off:
           result = GlassState.ProfileBusy;
           break;
-        case "isolated" when _allowSeparateWindow && requested && !_isolated && !_wallpaper &&
+        case "isolated" when _allowSeparateWindow && requested && !_isolated && !ManagedWallpaper &&
             (_restart == null || (_restart.ConfirmedClosed && _awaiting == Command.Continue)) &&
             !_established && !restored && result == GlassState.Off:
           _isolated = true;
@@ -474,7 +520,13 @@ internal sealed class GlassController
             throw new InvalidDataException();
           _owner = pid;
           break;
-        case "wallpaper" when requested && !_connectOnly && !_isolated && !_wallpaper &&
+        case "mixing" when requested && !_connectOnly && !_isolated && !ManagedWallpaper &&
+            !_established && !restored && result == GlassState.Off:
+          // An authenticated active wallpaper remains live throughout. There
+          // is no pause lease or scene handoff to acknowledge in this mode.
+          _mixing = true;
+          break;
+        case "wallpaper" when requested && !_connectOnly && !_isolated && !ManagedWallpaper &&
             !_established && !restored && result == GlassState.Off:
           _wallpaper = true;
           try { await _pauseScene(_stop.Token); }

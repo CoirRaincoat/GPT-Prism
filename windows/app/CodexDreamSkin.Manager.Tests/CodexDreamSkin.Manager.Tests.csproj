@@ -14,6 +14,7 @@
     <Compile Include="../CodexDreamSkin.Manager/DreamSkinService.cs" Link="DreamSkinService.cs" />
     <Compile Include="../CodexDreamSkin.Manager/GlassController.cs" Link="GlassController.cs" />
     <Compile Include="../CodexDreamSkin.Manager/GlassPreferences.cs" Link="GlassPreferences.cs" />
+    <Compile Include="../CodexDreamSkin.Manager/LiveWallpaperPreview.cs" Link="LiveWallpaperPreview.cs" />
     <Compile Include="../CodexDreamSkin.Manager/GlobalUsings.cs" Link="GlobalUsings.cs" />
     <Compile Include="../CodexDreamSkin.Manager/ManagerLayout.cs" Link="ManagerLayout.cs" />
     <Compile Include="../CodexDreamSkin.Manager/Models.cs" Link="Models.cs" />
@@ -22,6 +23,10 @@
     <Compile Include="../CodexDreamSkin.Manager/ScenePreview.cs" Link="ScenePreview.cs" />
     <Compile Include="../CodexDreamSkin.Manager/ScenePreviewStream.cs" Link="ScenePreviewStream.cs" />
     <Compile Include="../CodexDreamSkin.Manager/SceneStreamHost.cs" Link="SceneStreamHost.cs" />
+    <Compile Include="../CodexDreamSkin.Manager/BuiltInSceneStream.cs" Link="BuiltInSceneStream.cs" />
+    <Compile Include="../CodexDreamSkin.Manager/WallpaperSceneWindow.cs" Link="WallpaperSceneWindow.cs" />
+    <Compile Include="../CodexDreamSkin.Manager/SceneLoopbackServer.cs" Link="SceneLoopbackServer.cs" />
+    <Compile Include="../CodexDreamSkin.Manager/SceneMp4Encoder.cs" Link="SceneMp4Encoder.cs" />
     <Compile Include="../CodexDreamSkin.Manager/SceneStreamResolution.cs" Link="SceneStreamResolution.cs" />
     <Compile Include="../CodexDreamSkin.Manager/ShellThumbnail.cs" Link="ShellThumbnail.cs" />
     <Compile Include="../CodexDreamSkin.Manager/WallpaperCatalog.cs" Link="WallpaperCatalog.cs" />

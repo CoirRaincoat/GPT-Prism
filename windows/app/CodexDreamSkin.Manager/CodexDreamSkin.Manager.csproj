@@ -50,6 +50,7 @@
     <EmbeddedResource Include="..\..\scripts\GlassWindow.cs" LogicalName="DreamSkin.Engine.scripts.GlassWindow.cs" />
     <EmbeddedResource Include="..\..\scripts\glass-install.ps1" LogicalName="DreamSkin.Engine.scripts.glass-install.ps1" />
     <EmbeddedResource Include="..\..\scripts\glass-wallpaper.ps1" LogicalName="DreamSkin.Engine.scripts.glass-wallpaper.ps1" />
+    <EmbeddedResource Include="..\..\scripts\prism-wallpaper.ps1" LogicalName="DreamSkin.Engine.scripts.prism-wallpaper.ps1" />
     <EmbeddedResource Include="..\..\scripts\native-glass.ps1" LogicalName="DreamSkin.Engine.scripts.native-glass.ps1" />
     <EmbeddedResource Include="..\..\scripts\native-glass.mjs" LogicalName="DreamSkin.Engine.scripts.native-glass.mjs" />
     <EmbeddedResource Include="..\..\scripts\install-dream-skin.ps1" LogicalName="DreamSkin.Engine.scripts.install-dream-skin.ps1" />

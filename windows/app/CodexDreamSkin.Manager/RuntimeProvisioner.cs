@@ -27,6 +27,7 @@ internal sealed class RuntimeProvisioner
       ["Engine.scripts.ClientWindows.cs"] = @"payload\scripts\ClientWindows.cs",
       ["Engine.scripts.glass-install.ps1"] = @"payload\scripts\glass-install.ps1",
       ["Engine.scripts.glass-wallpaper.ps1"] = @"payload\scripts\glass-wallpaper.ps1",
+      ["Engine.scripts.prism-wallpaper.ps1"] = @"payload\scripts\prism-wallpaper.ps1",
       ["Engine.scripts.native-glass.ps1"] = @"payload\scripts\native-glass.ps1",
       ["Engine.scripts.native-glass.mjs"] = @"payload\scripts\native-glass.mjs",
       ["Engine.scripts.install-dream-skin.ps1"] = @"payload\scripts\install-dream-skin.ps1",

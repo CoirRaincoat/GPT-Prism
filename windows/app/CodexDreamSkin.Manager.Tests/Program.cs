@@ -154,6 +154,7 @@ LayoutTests.Run();
 PageMaterialTests.Run();
 SceneStreamResolutionTests.Run();
 ScenePreviewTests.Run();
+await ScenePipelineTests.RunAsync(Check);
 await GlassControllerTests.RunAsync(CreateDirectoryLink);
 await ConnectionTests.RunAsync();
 
