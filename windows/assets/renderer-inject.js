@@ -85,7 +85,7 @@
   }
   // Cache structural :has() predicates as element markers. Chromium otherwise
   // re-evaluates these stylesheet conditions during every native hover update.
-  const CSS_PREDICATES = [{"selector":":has([role=\"main\"])","attribute":"data-dream-has-0","branches":[{"selector":"[role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-0]), :is(* [role=\"main\"]):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]))","attribute":"data-dream-has-1","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-1]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"])","attribute":"data-dream-has-2","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-2]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]):not(*))"},{"selector":":has([data-testid=\"home-icon\"])","attribute":"data-dream-has-3","branches":[{"selector":"[data-testid=\"home-icon\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-3]), :is(* [data-testid=\"home-icon\"]):not(*))"},{"selector":":has(> .home-banners)","attribute":"data-dream-has-4","branches":[{"selector":".home-banners","relation":"child"}],"replacement":":is(:where([data-dream-has-4]), :is(* > .home-banners):not(*))"},{"selector":":has([data-ds-part=\"main\"])","attribute":"data-dream-has-5","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-5]), :is(* [data-ds-part=\"main\"]):not(*))"},{"selector":":has([data-ds-part=\"main\"], [data-ds-part=\"home\"])","attribute":"data-dream-has-6","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"},{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-6]), :is(* [data-ds-part=\"main\"], * [data-ds-part=\"home\"]):not(*))"},{"selector":":has(:is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"]))","attribute":"data-dream-has-7","branches":[{"selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-7]), :is(* :is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])):not(*))"},{"selector":":has(input[type=\"text\"])","attribute":"data-dream-has-8","branches":[{"selector":"input[type=\"text\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-8]), :is(* input[type=\"text\"]):not(*))"},{"selector":":has(> input[type=\"text\"])","attribute":"data-dream-has-9","branches":[{"selector":"input[type=\"text\"]","relation":"child"}],"replacement":":is(:where([data-dream-has-9]), :is(* > input[type=\"text\"]):not(*))"},{"selector":":has([data-codex-composer-root])","attribute":"data-dream-has-10","branches":[{"selector":"[data-codex-composer-root]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-10]), :is(* [data-codex-composer-root]):not(*))"},{"selector":":has(*)","attribute":"data-dream-has-11","branches":[{"selector":"*","relation":"descendant"}],"replacement":":is(:where([data-dream-has-11]), :is(* *):not(*))"},{"selector":":has(> .horizontal-scroll-fade-mask .group\\/project-selector)","attribute":"data-dream-has-12","branches":[{"selector":".horizontal-scroll-fade-mask .group\\/project-selector","relation":"child"}],"replacement":":is(:where([data-dream-has-12]), :is(* > .horizontal-scroll-fade-mask .group\\/project-selector):not(*))"},{"selector":":has([data-ds-part=\"home\"])","attribute":"data-dream-has-13","branches":[{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-13]), :is(* [data-ds-part=\"home\"]):not(*))"},{"selector":":has(#codex-dream-skin-media)","attribute":"data-dream-has-14","branches":[{"selector":"#codex-dream-skin-media","relation":"descendant"}],"replacement":":is(:where([data-dream-has-14]), :is(* #codex-dream-skin-media):not(*))"},{"selector":":has(> [data-mention-list-scroll-area])","attribute":"data-dream-has-15","branches":[{"selector":"[data-mention-list-scroll-area]","relation":"child"}],"replacement":":is(:where([data-dream-has-15]), :is(* > [data-mention-list-scroll-area]):not(*))"},{"selector":":has(~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-16","branches":[{"selector":"[role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table","relation":"sibling"}],"replacement":":is(:where([data-dream-has-16]), :is(* ~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has([data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-17","branches":[{"selector":"[data-testid=\"image-preview-dismiss-area\"] table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-17]), :is(* [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has(table)","attribute":"data-dream-has-18","branches":[{"selector":"table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-18]), :is(* table):not(*))"}]
+  const CSS_PREDICATES = [{"selector":":has([role=\"main\"])","attribute":"data-dream-has-0","branches":[{"selector":"[role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-0]), :is(* [role=\"main\"]):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]))","attribute":"data-dream-has-1","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-1]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"])","attribute":"data-dream-has-2","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-2]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]):not(*))"},{"selector":":has([data-testid=\"home-icon\"])","attribute":"data-dream-has-3","branches":[{"selector":"[data-testid=\"home-icon\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-3]), :is(* [data-testid=\"home-icon\"]):not(*))"},{"selector":":has(> .home-banners)","attribute":"data-dream-has-4","branches":[{"selector":".home-banners","relation":"child"}],"replacement":":is(:where([data-dream-has-4]), :is(* > .home-banners):not(*))"},{"selector":":has([data-ds-part=\"main\"])","attribute":"data-dream-has-5","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-5]), :is(* [data-ds-part=\"main\"]):not(*))"},{"selector":":has([data-ds-part=\"main\"], [data-ds-part=\"home\"])","attribute":"data-dream-has-6","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"},{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-6]), :is(* [data-ds-part=\"main\"], * [data-ds-part=\"home\"]):not(*))"},{"selector":":has(:is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"]))","attribute":"data-dream-has-7","branches":[{"selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-7]), :is(* :is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])):not(*))"},{"selector":":has(input[type=\"text\"])","attribute":"data-dream-has-8","branches":[{"selector":"input[type=\"text\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-8]), :is(* input[type=\"text\"]):not(*))"},{"selector":":has(> input[type=\"text\"])","attribute":"data-dream-has-9","branches":[{"selector":"input[type=\"text\"]","relation":"child"}],"replacement":":is(:where([data-dream-has-9]), :is(* > input[type=\"text\"]):not(*))"},{"selector":":has([data-codex-composer-root])","attribute":"data-dream-has-10","branches":[{"selector":"[data-codex-composer-root]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-10]), :is(* [data-codex-composer-root]):not(*))"},{"selector":":has(*)","attribute":"data-dream-has-11","branches":[{"selector":"*","relation":"descendant"}],"replacement":":is(:where([data-dream-has-11]), :is(* *):not(*))"},{"selector":":has(> .horizontal-scroll-fade-mask .group\\/project-selector)","attribute":"data-dream-has-12","branches":[{"selector":".horizontal-scroll-fade-mask .group\\/project-selector","relation":"child"}],"replacement":":is(:where([data-dream-has-12]), :is(* > .horizontal-scroll-fade-mask .group\\/project-selector):not(*))"},{"selector":":has([data-ds-part=\"home\"])","attribute":"data-dream-has-13","branches":[{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-13]), :is(* [data-ds-part=\"home\"]):not(*))"},{"selector":":has(#codex-dream-skin-media)","attribute":"data-dream-has-14","branches":[{"selector":"#codex-dream-skin-media","relation":"descendant"}],"replacement":":is(:where([data-dream-has-14]), :is(* #codex-dream-skin-media):not(*))"},{"selector":":has(> [data-mention-list-scroll-area])","attribute":"data-dream-has-15","branches":[{"selector":"[data-mention-list-scroll-area]","relation":"child"}],"replacement":":is(:where([data-dream-has-15]), :is(* > [data-mention-list-scroll-area]):not(*))"},{"selector":":has(~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-16","branches":[{"selector":"[role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table","relation":"sibling"}],"replacement":":is(:where([data-dream-has-16]), :is(* ~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has([data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-17","branches":[{"selector":"[data-testid=\"image-preview-dismiss-area\"] table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-17]), :is(* [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has(table)","attribute":"data-dream-has-18","branches":[{"selector":"table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-18]), :is(* table):not(*))"},{"selector":":has(~ div .thread-scroll-container)","attribute":"data-dream-has-19","branches":[{"selector":"div .thread-scroll-container","relation":"sibling"}],"replacement":":is(:where([data-dream-has-19]), :is(* ~ div .thread-scroll-container):not(*))"}]
     .filter((item) => cssText.includes(item.selector));
   for (const { selector, replacement } of CSS_PREDICATES) {
     cssText = cssText.replaceAll(selector, replacement);
@@ -473,6 +473,12 @@
     return detectShellAppearance();
   };
 
+  // A preview owns only a temporary value. Watcher updates can arrive while
+  // dragging or after a new drag has started, and remain the rollback value.
+  let savedReveal = videoConfig.wallpaperReveal;
+  let savedPanel = THEME.userTransparency;
+  const live = { glass: {}, wallpaper: {} };
+  let previewEffect = null;
   const applyTheme = (root, shell) => {
     const declaredColors = THEME.colors && typeof THEME.colors === "object" ? THEME.colors : {};
     const legacyPalette = THEME.palette && typeof THEME.palette === "object" ? THEME.palette : {};
@@ -495,10 +501,9 @@
     };
     // Preferences are supplied by the local injector, never by the theme ZIP.
     // Transparency is the visible wallpaper percentage (30 => alpha .70).
-    const userAlpha = typeof THEME.userTransparency === "number"
-      && Number.isFinite(THEME.userTransparency)
-      && THEME.userTransparency >= 0 && THEME.userTransparency <= 100
-      ? (100 - THEME.userTransparency) / 100 : null;
+    const panel = live.glass.panel ?? live.wallpaper.panel ?? savedPanel;
+    const userAlpha = Number.isFinite(panel) && panel >= 0 && panel <= 100
+      ? (100 - panel) / 100 : null;
     const panelAlpha = userAlpha ?? explicitAlpha("panel") ?? 0.70;
     const backgroundAlpha = userAlpha ?? explicitAlpha("background") ?? panelAlpha;
     const panelAltAlpha = userAlpha ?? explicitAlpha("panelAlt") ?? panelAlpha;
@@ -875,9 +880,10 @@
     // Apply the persisted wallpaper reveal on initial mount too, not only when
     // setWallpaperReveal() is called live, so saved media.opacity < 1 survives
     // restarts for both video and static image wallpapers.
-    setStyleProperty(root, "--dream-wallpaper-reveal", videoConfig.wallpaperReveal.toFixed(2));
+    const rootReveal = previewEffect ? savedReveal : videoConfig.wallpaperReveal;
+    setStyleProperty(root, "--dream-wallpaper-reveal", rootReveal.toFixed(2));
     setStyleProperty(root, "--dream-wallpaper-cover",
-      `${Math.round((1 - videoConfig.wallpaperReveal) * 100)}%`);
+      `${Math.round((1 - rootReveal) * 100)}%`);
     applyTheme(root, shell);
     applyArtMetadata(root);
     syncMediaElement();
@@ -899,17 +905,84 @@
     return true;
   };
 
+  function endPreviewEffect() {
+    previewEffect?.cancel();
+    previewEffect = null;
+  }
+
+  // In long conversations, setting an inherited property on html invalidates
+  // thousands of unrelated descendants. Put the preview value on the one
+  // painter that consumes it. No persistent style changes or running clock.
+  function previewPlane(numeric) {
+    const media = document.getElementById(MEDIA_ID);
+    const target = media || document.body;
+    const animated = ["aurora", "starfield"].includes(document.documentElement.getAttribute("data-dream-animation"));
+    const pseudoElement = media ? null : animated ? "::after" : "::before";
+    if (typeof target?.animate !== "function" || (media && media.tagName !== "VIDEO")) return false;
+    const value = numeric.toFixed(2);
+    const frames = [{ "--dream-wallpaper-reveal": value }, { "--dream-wallpaper-reveal": value }];
+    try {
+      if (!previewEffect || previewEffect.effect.target !== target ||
+          previewEffect.effect.pseudoElement !== pseudoElement) {
+        endPreviewEffect();
+        previewEffect = target.animate(frames, { duration: 1, fill: "both", pseudoElement });
+        previewEffect.pause();
+        previewEffect.currentTime = 0;
+        if (previewEffect.effect.pseudoElement !== pseudoElement ||
+            getComputedStyle(target, pseudoElement).getPropertyValue("--dream-wallpaper-reveal").trim() !== value) {
+          endPreviewEffect();
+          return false;
+        }
+      } else previewEffect.effect.setKeyframes(frames);
+      return true;
+    } catch {
+      endPreviewEffect();
+      return false;
+    }
+  }
+
+  const refreshReveal = () => {
+    const numeric = live.glass.reveal ?? live.wallpaper.reveal ?? savedReveal;
+    const wasVisible = videoConfig.wallpaperReveal > 0;
+    videoConfig.wallpaperReveal = numeric;
+    window[STATE_KEY].config.wallpaperReveal = numeric;
+    const root = document.documentElement;
+    const transient = live.glass.reveal != null || live.wallpaper.reveal != null;
+    if (!transient || !previewPlane(numeric)) {
+      endPreviewEffect();
+      setStylePropertyIfChanged(root?.style, "--dream-wallpaper-reveal", numeric.toFixed(2));
+      setStylePropertyIfChanged(root?.style, "--dream-wallpaper-cover",
+        `${Math.round((1 - numeric) * 100)}%`);
+    }
+    if (wasVisible !== (numeric > 0)) {
+      syncMediaElement();
+      syncStreamState();
+    }
+  };
+  const currentInstall = () => window[STATE_KEY]?.installToken === installToken && !window[DISABLED_KEY];
+  const unit = v => Number.isFinite(v) && v >= 0 && v <= 1;
   const setWallpaperReveal = (value) => {
     const numeric = Number(value);
-    if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1) return null;
-    videoConfig.wallpaperReveal = numeric;
-    const root = document.documentElement;
-    setStylePropertyIfChanged(root?.style, "--dream-wallpaper-reveal", numeric.toFixed(2));
-    setStylePropertyIfChanged(root?.style, "--dream-wallpaper-cover",
-      `${Math.round((1 - numeric) * 100)}%`);
-    syncMediaElement();
-    syncStreamState();
+    if (!currentInstall() || !unit(numeric)) return null;
+    savedReveal = numeric;
+    refreshReveal();
     return numeric;
+  };
+  const setPanelTransparency = (value) => {
+    if (!currentInstall() || UI_MODE !== "wallpaper-only" || (value !== null && !unit(value))) return null;
+    savedPanel = value === null ? undefined : value * 100;
+    applyTheme(document.documentElement);
+    return value;
+  };
+  const preview = (kind, value, source = "glass") => {
+    if (!currentInstall() || UI_MODE !== "wallpaper-only" ||
+        (source !== "wallpaper" && source !== "glass") || (value !== null && !unit(value))) return null;
+    const next = kind === "panel" && value !== null ? value * 100 : value;
+    if (live[source][kind] === next) return value;
+    live[source][kind] = next;
+    if (kind === "panel") applyTheme(document.documentElement);
+    else refreshReveal();
+    return value;
   };
 
   // Poster transport (remote desktop sessions): decode exactly one frame out
@@ -1205,6 +1278,12 @@
         credentials: "omit",
         signal: controller.abort.signal,
       });
+      // A zero-to-positive drag can start a new controller on this install
+      // before the previous fetch resolves. Never claim its reader.
+      if (controller !== streamController) {
+        response.body?.cancel?.().catch?.(() => {});
+        return false;
+      }
       if (!response.ok || !response.body) throw new Error(`Stream request failed: ${response.status}`);
       controller.reader = response.body.getReader();
       trackOwnedReader(controller.reader);
@@ -1401,7 +1480,13 @@
 
   const syncStreamState = () => {
     if (!videoConfig.streamUrl) return false;
-    if (document.hidden || videoConfig.wallpaperReveal <= 0) return stopStream();
+    if (document.hidden || videoConfig.wallpaperReveal <= 0) {
+      // A deliberate suspension before the first frame is not a failed
+      // connection. Keep backoff for failed loads, resume live ones now.
+      if (["connecting", "streaming", "direct"].includes(streamController?.stats.status))
+        streamRetry.failures = 0;
+      return stopStream();
+    }
     if (streamController?.stats?.appendFailed) streamMode = "direct";
     const alive = streamMode === "direct"
       ? directStreamAlive(streamController)
@@ -1773,6 +1858,7 @@
   const cleanup = () => {
     const state = window[STATE_KEY];
     if (state?.installToken !== installToken) return false;
+    endPreviewEffect();
     window[DISABLED_KEY] = true;
     const root = document.documentElement;
     for (const name of ROOT_ATTRS) root?.removeAttribute(name);
@@ -1926,6 +2012,9 @@
     appendMedia,
     commitMedia,
     setWallpaperReveal,
+    setPanelTransparency,
+    previewWallpaperReveal: (value, source) => preview("reveal", value, source),
+    previewPanelTransparency: (value, source) => preview("panel", value, source),
     stopStream,
     detectShellAppearance,
   };

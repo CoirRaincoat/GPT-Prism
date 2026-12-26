@@ -1,62 +1,26 @@
-# Codex 动态壁纸
+# GPT-Prism Windows 工作台
 
 <p align="center">
   <strong>中文</strong> · <a href="./README.en.md">English</a>
 </p>
 
-Codex 动态壁纸通过本机回环 CDP 给官方 Codex Windows 桌面应用加载外部主题。它保留原生侧栏、项目选择、任务内容和输入框，不修改 WindowsApps、`app.asar` 或应用签名。
+GPT-Prism 当前处于开发预览阶段，目标版本为 v0.1.0，尚未发布独立安装包。工作台通过本机回环 CDP 加载外观，在 Windows 11 上可使用系统 Acrylic。官方应用、签名和安装目录保持原样。上游的安装包和便携 EXE 不包含 GPT-Prism 的改动。
 
-## 普通用户：安装
+## 构建与启动
 
-**方式一：安装包（推荐）** —— 从 [GitHub Releases](https://github.com/CCDawn/Codex-Dynamic-Skin/releases) 下载 `CodexDreamSkin-Setup-vX.Y.Z.exe`，双击按向导安装（当前用户安装、无需管理员权限、可勾选开机自启）；开始菜单会出现「Codex 动态壁纸」。图形界面步骤见 [`docs/install-windows.md`](../docs/install-windows.md)。
+1. 准备 Windows x64、Git、Node.js 22 或更高版本和 .NET 8 SDK。为当前用户安装并启动一次 Microsoft Store 客户端（`OpenAI.Codex` 包中的 `app\ChatGPT.exe`）。
+2. 按[项目首页的构建步骤](../README.md#从源码构建-windows-管理器)获取默认分支 `main` 的源码。在仓库根目录运行 `.\windows\app\build-manager.ps1`。默认执行 Windows 回归测试并对生成的程序进行自检。
+3. 运行 `windows\dist\CodexDreamSkinManager.exe`。工作台内置壁纸运行时。要使用原生毛玻璃，请在 Windows 11 设置中开启透明效果。
 
-**方式二：单文件 EXE** —— 免安装、便携：
+## 工作台功能
 
-1. 下载 [`CodexDreamSkinManager.exe`](https://github.com/CCDawn/Codex-Dynamic-Skin/releases/latest/download/CodexDreamSkinManager.exe)。
-2. 双击运行，点击「添加壁纸」导入图片或视频。
-3. 选择壁纸并点击「应用到 Codex」；需要时点击「启动 / 重新应用」。
+- 添加 PNG、JPEG、WebP、MP4 或 WebM，或导入本机 Wallpaper Engine 工坊中的视频与[场景壁纸](#wallpaper-engine-场景壁纸)。暂不支持 Web 壁纸。
+- 打开「参数台」单独启用毛玻璃，或对本地图片、视频和内置场景启用混合。[三条滑杆](../README.md#调节透明度)可分别调节壁纸、主题底色与面板。
+- 普通 ChatGPT 窗口可以保留。Prism 复用自己的独立配置，首次可能需要登录。右上角 × 只收起到托盘。选择「恢复官方外观」、断开或退出前先保存输入。[窗口连接与恢复](../docs/native-glass.md#本地使用与恢复)
 
-发布版是自包含的单文件程序，内置经过验证的动态壁纸引擎和 Node.js 运行时。普通用户不需要安装 Node.js、.NET SDK，也不需要手动运行 PowerShell。程序不需要管理员权限。
+## 兼容脚本
 
-> 当前发布版尚未进行代码签名，Windows 可能显示“未知发布者”。请只从本仓库 Releases 下载，并核对同页 SHA256。
-
-## 管理器功能
-
-管理器支持：
-
-- 浏览、搜索并预览桌面壁纸库中的 PNG、JPEG、WebP、MP4 和 WebM。
-- 扫描 Wallpaper Engine 本地 Workshop 中的视频和 `scene.pkg` 场景；Scene 由管理器一键拉起独立 GPL-3.0 渲染器（`SceneViewer.exe`，独立组件需放入 `scene-runtime` 目录）无头渲染并伺服回环流，Web 壁纸暂不支持。
-- 一键启动或重新应用动态壁纸、切换壁纸、暂停/恢复以及还原官方外观。
-- 调整「壁纸透出」程度，100% 时视频保持原始画面且整页主题蒙层为零。
-- 系统托盘控制和可选的当前用户开机启动。
-
-## 开发者：构建与脚本安装
-
-开发者可使用下列命令构建单文件版本：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\app\build-manager.ps1
-```
-
-构建脚本会运行 Windows 回归测试、嵌入本机可信的 Node.js 22+ 运行时、发布自包含
-`win-x64` EXE，并执行发布后自检。输出位于 `windows/dist`。
-
-### 源码与脚本运行要求
-
-- Windows 10 或更高版本（x64；安装器声明 Windows 10 为最低版本）。
-- 从 Microsoft Store 安装且已注册到当前用户的官方 `OpenAI.Codex` 应用。
-- Release Setup.exe 已内置 Node.js；只有从源码运行时才需要 `PATH` 中有 Node.js 22 或更高版本。
-- Windows PowerShell 5.1 或更高版本（安装器会在后台调用，普通用户不需要打开它）。
-
-## Release 安装（推荐普通用户）
-
-普通用户请从 [GitHub Releases](https://github.com/CCDawn/Codex-Dynamic-Skin/releases) 下载
-`CodexDreamSkin-Setup-vX.Y.Z.exe`，按 [`docs/install-windows.md`](../docs/install-windows.md) 的图形
-界面步骤安装。安装器自带固定 Node 运行时，不需要 clone 仓库或运行 `.ps1`；默认按当前用户安装，
-不应要求管理员权限。未签名的新下载偶尔会触发 SmartScreen，按“更多信息 → 仍要运行”即可，
-不要关闭 Defender。后续更新运行新的 Setup.exe 覆盖安装，主题和图片会保留。
-
-这些依赖只适用于源码脚本和本地构建，不适用于上面的发布版 EXE。安装脚本需要在 Codex 完全退出后运行。
+以下命令供维护原有主题引擎和托盘快捷方式时使用，工作台用户无需运行。脚本使用 Windows PowerShell 5.1 和本机 Node.js 22 或更高版本。运行安装脚本前，请保存工作并退出客户端。
 
 ### 从源码安装
 
@@ -80,11 +44,11 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-dream-skin.ps1 -Port 9444
 ```
 
-## 更新
+## 更新兼容脚本
 
 先退出 Dream Skin 托盘并关闭 Codex，再更新仓库（`git pull`，或重新下载最新源码），然后重新运行上面的安装命令。安装器会原子替换受管运行时并重建快捷方式；当前主题、已保存主题和导入图片不会被删除。
 
-## 启动与验证
+## 通过快捷方式启动与验证
 
 推荐从 `Codex 动态壁纸` 快捷方式启动。它发现 Codex 已经运行时会先询问是否重启。
 
@@ -146,7 +110,15 @@ Codex，并验证磁盘上的当前主题与可见主题一致；只有建立了
 
 动态壁纸始终静音、循环且不拦截鼠标操作；Codex 页面隐藏时会暂停普通视频，并中止 Scene 在 Chromium 中的流读取，重新显示后再连接。视频上限为 128 MB，并通过有界 CDP 分块传入当前 renderer，不会上传到网络，也不会把整段视频嵌入启动脚本。Wallpaper Engine 的超 1080p 视频在首次应用时会生成本地 1080p 流畅代理，缓存位于 `%LOCALAPPDATA%\CodexDreamSkin\media-cache`；原 Workshop 文件不会被修改，仍会在每次刷新时校验。当前 MVP 不提供声音、播放列表或 Live2D。
 
-Scene 支持自 v1.8.0 起由管理器一键拉起与伺服，但渲染器仍是独立组件：`SceneViewer.exe` 必须放在 `%LOCALAPPDATA%\CodexDreamSkin\scene-runtime`，并随附 GPL-3.0 许可证与对应源码信息（MIT 仓库不分发 GPL 二进制）。主程序只通过标准输入和带随机令牌的 `127.0.0.1` HTTP 接口与其通信；不会把 GPL 二进制嵌入 MIT 管理器。场景兼容性验证仍在持续进行。
+## Wallpaper Engine 场景壁纸
+
+在 GPT-Prism Windows 工作台中，先从 Steam 启动 Wallpaper Engine，确保场景和引擎位于同一个 Steam 库。在工作台的「Wallpaper Engine」中导入场景，选择壁纸卡片后点「应用到 Codex」。首次应用时页面可能刷新并回到首页，请先保存输入。直接应用失败时，工作台会尝试使用工坊静态预览图。调整取景需要实际渲染的画面。
+
+- 已配置的外部 SceneViewer 优先。工作台依次查找 `CODEX_DREAM_SKIN_SCENE_VIEWER`、`%LOCALAPPDATA%\CodexDreamSkin\scene-runtime\SceneViewer.exe` 和工作台旁的 `scene-runtime\SceneViewer.exe`。与[上游](https://github.com/CCDawn/Codex-Dynamic-Skin/blob/139202fd163ddbef3443c6166deb1926dc95b6da/README.md#接入-wallpaper-engine)一样，Prism 不捆绑或下载此 GPL-3.0 组件。
+- 未找到 SceneViewer 时，工作台核验正在运行的官方引擎的路径和签名，通过[官方命令行](https://help.wallpaperengine.io/en/functionality/cli.html#open-wallpaper)为场景打开单独的屏外窗口。只读取该窗口的画面，不采集桌面和聊天内容。Windows 自带的媒体组件在内存中编码，工作台通过带随机令牌的 `127.0.0.1` 地址将无声 H.264 视频流送入聊天窗口。
+- 内置渲染器按场景画布比例和显示器物理像素选择尺寸，横屏最高 2560×1440，竖屏最高 1440×2560，编码目标为 15 fps。高分辨率编码初始化失败时会尝试较低档位。码率随像素量调整，不读取或覆盖 Wallpaper Engine 的桌面画质设置。屏外窗口可能出现在任务切换器中。
+- 打开参数台的「原生毛玻璃」即可混合内置场景。拖动「壁纸浓度」实时预览，在 0% 时暂停页面播放，松手后保存。只有内置场景流支持与毛玻璃同时显示。外部 SceneViewer 沿用暂停与恢复流程。
+- 渲染和编码会增加 CPU、GPU 和内存占用。页面隐藏时场景仍可能在后台渲染。静音仅指传入聊天窗口的视频，场景内的脚本和声音由 Wallpaper Engine 控制。
 
 ## 恢复与卸载快捷方式
 
@@ -170,6 +142,9 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\restore-
 
 | 用途 | 路径 |
 |------|------|
+| 工作台运行时 | `%LOCALAPPDATA%\GPT-Prism\manager-runtime\<version>` |
+| 独立窗口配置 | `%LOCALAPPDATA%\GPT-Prism\native-glass-profile` |
+| 毛玻璃偏好 | `%LOCALAPPDATA%\GPT-Prism\native-glass.json` |
 | 动态壁纸状态根目录 | `%LOCALAPPDATA%\CodexDreamSkin` |
 | 当前主题 | `%LOCALAPPDATA%\CodexDreamSkin\active-theme` |
 | 已保存主题 | `%LOCALAPPDATA%\CodexDreamSkin\themes` |

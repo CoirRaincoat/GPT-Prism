@@ -3,6 +3,7 @@ import { normalizeWallpaperFraming, readThemeTransparency, themePreferencesPath 
 import { constants as fsConstants } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { createConnection } from "node:net";
 import { fileURLToPath } from "node:url";
 import { readImageMetadata } from "./image-metadata.mjs";
 import {
@@ -52,6 +53,8 @@ const SKIN_VERSION = "1.10.2";
 // literal `const SKIN_VERSION = "...";` line, so the export stays a separate
 // statement rather than an inline `export const`.
 export { SKIN_VERSION };
+// Windows Native Glass shares the built-in selector and loopback contracts.
+export { browserIdFromVersion, validatedDebuggerUrl, selectorFor };
 // --- Remote compat profile (dreamskin-compat-profile/1) ----------------------
 // Mirror of the macOS wiring: the signed profile fetch runs asynchronously and
 // never blocks skinning; until it lands — and whenever it fails closed — the
@@ -952,6 +955,10 @@ export async function loadTheme(themeDir, preferenceOptions = {}) {
     mediaSize: mediaStat.size,
     mediaType: inferredMediaType,
     mediaStreamUrl: streamUrl,
+    // artKey includes user preferences. Compare the source separately so a
+    // slider-only change can never conceal replacement art with the same name.
+    mediaStamp: mediaBytes ? createHash("sha256").update(mediaBytes).digest("hex")
+      : `${mediaStat.dev}:${mediaStat.ino}:${mediaStat.mtimeMs}:${mediaStat.ctimeMs}`,
     fingerprint,
     sourceStamp: `${themeStat.size}:${themeStat.mtimeMs}:${mediaStat.size}:${mediaStat.mtimeMs}:` +
       (safeCss ? `${safeCss.stat.size}:${safeCss.stat.mtimeMs}` : "none"),
@@ -1024,17 +1031,24 @@ export async function loadPayload(themeDir = path.join(root, "assets"), candidat
 
 export function isOpacityOnlyThemeChange(previous, next) {
   if (!previous || !next ||
+      previous.mediaStamp !== next.mediaStamp ||
+      previous.safeCss !== next.safeCss || previous.safeCssRuntime !== next.safeCssRuntime ||
+      previous.mediaStreamUrl !== next.mediaStreamUrl ||
       previous.mediaPath !== next.mediaPath ||
       previous.mediaType !== next.mediaType ||
       previous.mediaMime !== next.mediaMime ||
       previous.mediaSize !== next.mediaSize) return false;
+  const wallpaper = previous.theme?.ui === "wallpaper-only" && next.theme?.ui === "wallpaper-only";
   const withoutOpacity = (theme) => {
     const comparable = structuredClone(theme);
+    if (previous.mediaStamp && wallpaper) delete comparable.artKey;
+    if (wallpaper) delete comparable.userTransparency;
     if (comparable.media) delete comparable.media.opacity;
     return comparable;
   };
   return JSON.stringify(withoutOpacity(previous.theme)) === JSON.stringify(withoutOpacity(next.theme)) &&
-    previous.theme?.media?.opacity !== next.theme?.media?.opacity;
+    (previous.theme?.media?.opacity !== next.theme?.media?.opacity ||
+     (wallpaper && previous.theme.userTransparency !== next.theme.userTransparency));
 }
 
 async function fileExists(filePath) {
@@ -1281,6 +1295,19 @@ export async function setOpacityOnSession(session, value) {
   })()`);
   if (!applied) throw new Error("Renderer rejected the wallpaper reveal update");
   return opacity;
+}
+
+async function updateWallpaperOnSession(session, theme) {
+  if (theme.ui !== "wallpaper-only") return setOpacityOnSession(session, theme.media.opacity);
+  const panel = theme.userTransparency === undefined ? null : theme.userTransparency / 100;
+  const ok = await session.evaluate(`(() => {
+    const target = window.__CODEX_DREAM_SKIN_STATE__;
+    const opacity = ${JSON.stringify(theme.media.opacity)};
+    const panel = ${JSON.stringify(panel)};
+    return target?.themeId === ${JSON.stringify(theme.id)} && target.ui === "wallpaper-only" &&
+      target.setWallpaperReveal?.(opacity) === opacity && target.setPanelTransparency?.(panel) === panel;
+  })()`);
+  if (!ok) throw new Error("Wallpaper update requires a current renderer");
 }
 
 export async function setStreamCspBypass(session, enabled) {
@@ -1663,9 +1690,10 @@ export async function verifySession(
   targetId,
   expectedThemeId = null,
   expectedRevision = null,
+  previousSample = null,
 ) {
   const nativeWindow = await inspectTargetWindow(session, targetId);
-  return session.evaluate(`(() => {
+  const sample = await session.evaluate(`(() => {
     const box = (node) => {
       if (!node) return null;
       const r = node.getBoundingClientRect();
@@ -1720,7 +1748,6 @@ export async function verifySession(
           child.nodeType === 3 && child.textContent.trim()))
         .map((node) => ({
           ...box(node),
-          text: String(node.textContent ?? "").trim().slice(0, 80),
           color: getComputedStyle(node).color,
           expectedColor,
         }));
@@ -1732,6 +1759,7 @@ export async function verifySession(
       firstVisible(${selectorLiteral("appearance-radio")}) ||
       firstVisible(${stableTestidLiteral("theme-preview")});
     const runtime = window.__CODEX_DREAM_SKIN_STATE__;
+    const media = document.getElementById('codex-dream-skin-media');
     const adopted = runtime?.styleMode === 'adopted' &&
       [...document.adoptedStyleSheets].includes(runtime.styleSheet);
     const fallback = runtime?.styleMode === 'style' &&
@@ -1772,13 +1800,13 @@ export async function verifySession(
       mediaStream: Boolean(window.__CODEX_DREAM_SKIN_STATE__?.config?.streamUrl),
       streamStats: window.__CODEX_DREAM_SKIN_STATE__?.streamStats ?? null,
       wallpaperReveal: window.__CODEX_DREAM_SKIN_STATE__?.config?.wallpaperReveal ?? null,
-      mediaPresent: Boolean(document.getElementById('codex-dream-skin-media')),
-      mediaReady: Boolean(window.__CODEX_DREAM_SKIN_STATE__?.mediaUrl),
-      mediaElementOpacity: (() => {
-        const media = document.getElementById('codex-dream-skin-media');
-        const style = media ? getComputedStyle(media) : null;
-        return style ? style.opacity : null;
-      })(),
+      mediaPresent: Boolean(media),
+      mediaReady: false,
+      mediaErrorCode: media?.error?.code ?? null,
+      mediaTime: null,
+      mediaFrames: null,
+      mediaElementOpacity: media ? getComputedStyle(media)?.opacity ?? null : null,
+      mediaPlaying: false,
       homePresent: Boolean(home),
       suggestionsPresent: Boolean(suggestions),
       homeSurface: box(home),
@@ -1786,7 +1814,7 @@ export async function verifySession(
       hero,
       cards,
       visibleCardCount: visibleCards.length,
-      suggestionLabels,
+      visibleSuggestionLabelCount: visibleSuggestionLabels.length,
       suggestionLabelColorsMatch,
       composer: box(firstVisible(${selectorLiteral("composer-chrome")})),
       shell: box(firstVisible(${selectorLiteral("shell-main")})),
@@ -1859,7 +1887,7 @@ export async function verifySession(
       ((result.hero?.visible && result.hero.width >= 280 && result.hero.height >= 120) ||
         Boolean(result.genericMain?.visible)) &&
       (!result.suggestionsPresent || result.visibleCardCount === 0 || (
-        result.suggestionLabels.filter((item) => item?.visible).length >= result.visibleCardCount &&
+        result.visibleSuggestionLabelCount >= result.visibleCardCount &&
         result.suggestionLabelColorsMatch
       ))
     );
@@ -1872,20 +1900,50 @@ export async function verifySession(
     const visibilityDeferred = !documentPass && windowPass && viewportPass && structurePass &&
       result.installed && result.stylePresent;
     result.readiness.visibilityDeferred = visibilityDeferred;
+    const verifyVideo = () => {
+      if (result.transport === 'poster') return result.posterReady;
+      const reveal = result.wallpaperReveal;
+      // The renderer writes --dream-wallpaper-reveal with two fractional digits.
+      if (!Number.isFinite(reveal) || reveal < 0 || reveal > 1 ||
+          !media?.isConnected || !media.muted || media.loop !== !result.mediaStream || media.error ||
+          result.mediaElementOpacity !== String(Number(reveal.toFixed(2)))) {
+        return false;
+      }
+      const source = runtime.mediaUrl;
+      // At zero reveal the renderer pauses files but tears down scene streams.
+      if (reveal === 0) return media.paused === true && (result.mediaStream
+        ? !source && !media.src && !media.currentSrc
+        : Boolean(source && media.src === source && (!media.currentSrc || media.currentSrc === source)));
+      if (!source || media.src !== source || media.currentSrc !== source || media.ended ||
+          media.paused || !box(media)?.visible || !(media.readyState >= 2) ||
+          !(media.videoWidth > 0 && media.videoHeight > 0) || !Number.isFinite(media.currentTime) ||
+          (result.mediaStream && !(result.streamStats?.chunks > 0 && result.streamStats?.bytes > 0))) {
+        return false;
+      }
+      const quality = media.getVideoPlaybackQuality();
+      result.mediaTime = media.currentTime;
+      result.mediaFrames = quality.totalVideoFrames - quality.droppedVideoFrames;
+      result.mediaReady = Number.isSafeInteger(result.mediaFrames) && result.mediaFrames >= 0;
+      return result.mediaReady;
+    };
     result.pass = result.installed && result.version === result.expectedVersion &&
       result.stylePresent && result.businessClassPollution === 0 && !result.documentOverflow.x &&
       windowPass && (documentPass || visibilityDeferred) && viewportPass && structurePass &&
       payloadPass && homePass &&
-      (visibilityDeferred || result.mediaType !== 'video' ||
-        (result.transport === 'poster'
-          ? result.posterReady
-          : (Number.isFinite(result.wallpaperReveal) && result.wallpaperReveal >= 0 &&
-          result.wallpaperReveal <= 1 &&
-          result.mediaPresent && result.mediaReady && result.mediaElementOpacity === '1' &&
-          (!result.mediaStream ||
-            (result.streamStats?.chunks > 0 && result.streamStats?.bytes > 0)))));
+      (visibilityDeferred || result.mediaType !== 'video' || verifyVideo());
     return result;
   })()`);
+  // As in upstream v1.11.0, reuse startup polls instead of waiting inside the
+  // page. Time can wrap for a short loop. Also require a non-dropped frame.
+  if (sample.mediaReady) {
+    sample.mediaPlaying = previousSample?.mediaReady === true &&
+      previousSample.revision === sample.revision && previousSample.themeId === sample.themeId &&
+      previousSample.mediaStream === sample.mediaStream &&
+      Number.isFinite(previousSample.mediaTime) && previousSample.mediaTime !== sample.mediaTime &&
+      Number.isSafeInteger(previousSample.mediaFrames) && sample.mediaFrames > previousSample.mediaFrames;
+    sample.pass = sample.pass && sample.mediaPlaying;
+  }
+  return sample;
 }
 
 async function waitForVerifiedSession(
@@ -1900,13 +1958,13 @@ async function waitForVerifiedSession(
   let lastError;
   while (Date.now() < deadline) {
     try {
-      lastResult = await verifySession(session, targetId, expectedThemeId, expectedRevision);
+      lastResult = await verifySession(session, targetId, expectedThemeId, expectedRevision, lastResult);
       lastError = null;
       if (lastResult.pass) return lastResult;
     } catch (error) {
       lastError = error;
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, lastResult?.mediaReady ? 120 : 500));
   }
   if (!lastResult && lastError) throw lastError;
   return lastResult;
@@ -1986,7 +2044,6 @@ async function runOneShot(options) {
     for (const { session } of connected) session.close();
     throw error;
   }
-  const payload = loadedPayload?.payload ?? null;
   const results = [];
   let screenshotCaptured = false;
   try {
@@ -2000,7 +2057,7 @@ async function runOneShot(options) {
               `正在应用「${loadedPayload.theme.name}」…`,
             );
           }
-          await applyToSession(session, payload);
+          await applyToSession(session, loadedPayload);
           await new Promise((resolve) => setTimeout(resolve, 850));
         }
         if (options.reload) {
@@ -2013,7 +2070,7 @@ async function runOneShot(options) {
                 `正在应用「${loadedPayload.theme.name}」…`,
               );
             }
-            await applyToSession(session, payload);
+            await applyToSession(session, loadedPayload);
           }
         }
         if (operationToken) {
@@ -2077,6 +2134,99 @@ async function runOneShot(options) {
   if (failed) process.exitCode = 2;
 }
 
+// Only a verified watcher launched by Prism receives this identifier. The
+// channel carries three bytes per gesture sample, never scripts or CDP URLs.
+export function connectPreview(id, current, connect = createConnection) {
+  if (!/^[a-f0-9]{32}$/.test(id ?? "")) return null;
+  let socket, reconnect, expiry, pending, saved, target;
+  let disposed = false;
+  let writing = false;
+  function flush() {
+    if (!pending || writing) return;
+    const { session, reveal, panel } = pending;
+    pending = null;
+    if (!session || session.closed) return;
+    writing = true;
+    session.evaluate(`(() => {
+      const state = window.__CODEX_DREAM_SKIN_STATE__;
+      if (state?.ui !== "wallpaper-only") return false;
+      state.previewWallpaperReveal?.(${JSON.stringify(reveal)}, "wallpaper");
+      state.previewPanelTransparency?.(${JSON.stringify(panel)}, "wallpaper");
+      return true;
+    })()`).catch(() => {}).finally(() => {
+      writing = false;
+      flush();
+    });
+  }
+  function clear() {
+    clearTimeout(expiry);
+    saved = null;
+    if (target) {
+      pending = { session: target, reveal: null, panel: null };
+      target = null;
+      flush();
+    }
+  }
+  function accept([op, a, b]) {
+    if (op > 2 || (a > 100 && a !== 255) || (b > 100 && b !== 255) ||
+        (op !== 0 && (a !== 255 || b !== 255))) return false;
+    const session = current();
+    if (!session || (target && session !== target) || op === 2) { clear(); return true; }
+    if (op === 1) {
+      if (target) {
+        saved = true;
+        clearTimeout(expiry);
+        expiry = setTimeout(clear, 5000);
+      }
+      return true;
+    }
+    saved = false;
+    target = session;
+    clearTimeout(expiry);
+    expiry = setTimeout(clear, 30000);
+    pending = { session, reveal: a === 255 ? null : a / 100, panel: b === 255 ? null : b / 100 };
+    flush();
+    return true;
+  }
+  function open() {
+    if (disposed) return;
+    let index = 0;
+    const packet = new Uint8Array(3);
+    socket = connect("\\\\.\\pipe\\GPT-Prism.Preview." + id);
+    socket.on("data", data => {
+      if (disposed || data.length > 4096) return socket.destroy();
+      for (const byte of data) {
+        packet[index++] = byte;
+        if (index !== 3) continue;
+        index = 0;
+        if (!accept(packet)) return socket.destroy();
+      }
+    });
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => {
+      clear();
+      if (!disposed) reconnect = setTimeout(open, 1800).unref();
+    });
+  }
+  open();
+  return {
+    // A commit arriving mid-audit waits for the next one. A fresh drag
+    // supersedes it without briefly reverting to the previous saved value.
+    checkpoint() {
+      const marker = saved === true ? expiry : null;
+      return () => {
+        if (target && (target !== current() || (marker && expiry === marker))) clear();
+      };
+    },
+    close() {
+      disposed = true;
+      clearTimeout(reconnect);
+      clear();
+      socket.destroy();
+    },
+  };
+}
+
 async function runWatch(options) {
   const identityAnchor = await connectBrowserIdentityAnchor(options.port, options.browserId);
   const sessions = new Map();
@@ -2091,6 +2241,9 @@ async function runWatch(options) {
   let lastStrongThemeAuditAt = 0;
   let loadedPayload = null;
   let paused = false;
+  const preview = process.platform === "win32" && connectPreview(process.env.GPT_PRISM_PREVIEW_ID, () =>
+    !paused && !stopping && !identityAnchor.closed && sessions.size === 1 &&
+    loadedPayload?.theme.ui === "wallpaper-only" ? sessions.values().next().value : null);
   const stop = () => { stopping = true; };
   const rejectTarget = (target, baseDelayMs, error = null) => {
     const previous = targetFailures.get(target.id) ?? { failures: 0, lastLogAt: 0 };
@@ -2163,6 +2316,7 @@ async function runWatch(options) {
         continue;
       }
 
+      const syncPreview = preview && preview.checkpoint();
       const nextPaused = await fileExists(options.pauseFile);
       let nextPayload = loadedPayload;
       if (!nextPaused) {
@@ -2238,7 +2392,7 @@ async function runWatch(options) {
                 attachLoadFallback(id, { id }, session);
               }
               if (opacityOnlyChanged) {
-                await setOpacityOnSession(session, loadedPayload.theme.media.opacity);
+                await updateWallpaperOnSession(session, loadedPayload.theme);
               } else {
                 await applyToSession(session, loadedPayload);
               }
@@ -2350,9 +2504,11 @@ async function runWatch(options) {
           rejectTarget(target, 2500, error);
         }
       }
+      if (syncPreview) syncPreview();
       await new Promise((resolve) => setTimeout(resolve, 1200));
     }
   } finally {
+    if (preview) preview.close();
     identityAnchor.close();
     for (const [id, session] of sessions) {
       await removeEarlyPayload(session, earlyScripts.get(id));

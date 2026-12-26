@@ -8,6 +8,11 @@ $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $Root 'scripts\localization-windows.ps1')
 & (Join-Path $PSScriptRoot 'theme-manager-maintenance.tests.ps1')
 & (Join-Path $PSScriptRoot 'codex-home.tests.ps1')
+& (Join-Path $PSScriptRoot 'store-install.tests.ps1')
+& (Join-Path $PSScriptRoot 'prism-wallpaper.tests.ps1')
+& (Join-Path $PSScriptRoot 'glass-wallpaper.tests.ps1')
+& (Join-Path $PSScriptRoot 'glass-command.tests.ps1')
+& (Join-Path $PSScriptRoot 'glass-restart.tests.ps1')
 
 if ((Resolve-DreamSkinLanguage -Language 'zh-CN') -cne 'zh-CN' -or
   (Resolve-DreamSkinLanguage -Language 'en-US') -cne 'en-US') {
@@ -949,15 +954,16 @@ try {
     throw 'A supported schema 2 state was rejected.'
   }
 
-  $fakePackageRoot = Join-Path $temporaryRoot 'OpenAI.Codex_1.2.3.4_x64__test'
+  $fakePackageRoot = Join-Path $temporaryRoot 'OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0'
   $fakeExecutable = Join-Path $fakePackageRoot 'app\ChatGPT.exe'
   New-Item -ItemType Directory -Path (Split-Path -Parent $fakeExecutable) -Force | Out-Null
   [System.IO.File]::WriteAllBytes($fakeExecutable, [byte[]]@())
   $fakePackage = [pscustomobject]@{
     Name = 'OpenAI.Codex'
     InstallLocation = $fakePackageRoot
-    PackageFullName = 'OpenAI.Codex_1.2.3.4_x64__test'
-    PackageFamilyName = 'OpenAI.Codex_test'
+    PackageFullName = Split-Path -Leaf $fakePackageRoot
+    PackageFamilyName = 'OpenAI.Codex_2p2nqsd0c76g0'
+    Status = 'Ok'
     SignatureKind = 'Store'
     IsDevelopmentMode = $false
     Version = [version]'1.2.3.4'
@@ -967,14 +973,14 @@ try {
       Applications = [pscustomobject]@{
         Application = @(
           [pscustomobject]@{ Id = 'Other'; Executable = 'other\Other.exe' },
-          [pscustomobject]@{ Id = 'App'; Executable = 'app/ChatGPT.exe' }
+          [pscustomobject]@{ Id = 'App'; Executable = 'app/ChatGPT.exe'; EntryPoint = 'Windows.FullTrustApplication'; Attributes = @() }
         )
       }
     }
   }
   $fakeInstall = ConvertTo-DreamSkinCodexInstall -Package $fakePackage -Manifest $fakeManifest
   if ($null -eq $fakeInstall -or $fakeInstall.PackageFullName -cne $fakePackage.PackageFullName -or
-    $fakeInstall.AppUserModelId -cne 'OpenAI.Codex_test!App' -or
+    $fakeInstall.AppUserModelId -cne 'OpenAI.Codex_2p2nqsd0c76g0!App' -or
     -not (Test-DreamSkinPathEqual -Left $fakeInstall.Executable -Right $fakeExecutable)) {
     throw 'Registered Appx package identity conversion failed.'
   }
@@ -1342,7 +1348,7 @@ try {
     if ([Console]::OutputEncoding.CodePage -ne 65001) {
       [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     }
-    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $managerCommandPath @Arguments
+    $output = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $managerCommandPath @Arguments
     if ($LASTEXITCODE -ne 0) {
       throw "Manager command failed: $($output -join [Environment]::NewLine)"
     }

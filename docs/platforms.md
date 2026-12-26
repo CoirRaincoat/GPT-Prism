@@ -1,6 +1,8 @@
 # 平台对照
 
-## 运行模型（两边相同）
+本页说明仓库中的平台实现和构建能力。GPT-Prism 当前处于开发预览阶段，目标版本为 v0.1.0，尚未发布独立安装包。要试用 Windows 工作台，请[从默认分支 `main` 构建](../README.md#从源码构建-windows-管理器)。
+
+## 运行模型
 
 ```text
 用户本机主题工具
@@ -18,7 +20,7 @@
 
 | 用途 | 路径 |
 |------|------|
-| 源码（本整理包） | `Codex-Dream-Skin/macos/` |
+| 源码 | `GPT-Prism/macos/` |
 | 安装后引擎 | `~/.codex/codex-dream-skin-studio` |
 | 状态 / 日志 | `~/Library/Application Support/CodexDreamSkinStudio` |
 | Codex 配置 | `~/.codex/config.toml`（仅外观相关项可能被改，可恢复） |
@@ -27,20 +29,25 @@
 
 | 用途 | 路径 |
 |------|------|
-| 源码（本整理包） | `Codex-Dream-Skin/windows/` |
-| 安装后的受管运行时 | `%LOCALAPPDATA%\CodexDreamSkin\engine` |
+| 源码 | `GPT-Prism/windows/` |
+| Prism 工作台运行时 | `%LOCALAPPDATA%\GPT-Prism\manager-runtime\<version>` |
+| Prism 独立窗口配置 | `%LOCALAPPDATA%\GPT-Prism\native-glass-profile` |
+| 原生毛玻璃偏好 | `%LOCALAPPDATA%\GPT-Prism\native-glass.json` |
+| 兼容脚本安装的引擎 | `%LOCALAPPDATA%\CodexDreamSkin\engine` |
 | 状态 / 日志 | `%LOCALAPPDATA%\CodexDreamSkin` |
-| 受管 CDP profile | `%LOCALAPPDATA%\CodexDreamSkin\cdp-profile` |
+| 兼容脚本的 CDP 配置 | `%LOCALAPPDATA%\CodexDreamSkin\cdp-profile` |
 | Codex 配置 | `%USERPROFILE%\.codex\config.toml` |
 | 默认 CDP 端口 | 首选 `9335`，冲突时自动选空闲口（Mac 包默认从 `9341` 起） |
 
-Windows 普通启动、失败回滚与恢复重开均从已注册的 `OpenAI.Codex` 包清单解析 AppUserModelId，并通过系统应用包激活接口完成。调试启动会额外使用独立的受管 CDP profile，因为 Chromium 136 起只有同时传入非默认 `--user-data-dir` 才接受 `--remote-debugging-port`。若新版 owl runtime 明确把 CDP 参数转换成 `codex://` 路径，调试启动会对同一个已验证 Store 包内的精确 `app\ChatGPT.exe` 做一次原始参数回退；ACL 拒绝或参数保留后仍无可信监听都会停止并回滚，不修改或接管 WindowsApps 权限。Issue #235 早期在 `26.715.10079.0` 与 `26.721.3404.0` 实机确认过这两种失败，其中 `26.721.3404.0` 的“保留参数但无监听”正是缺少非默认数据目录所致；报告者随后在 `26.803.10989.0` / Chromium `151.0.7922.76` 上用受管 profile 实机恢复了 CDP、`app://-/index.html` renderer 与完整主题注入验证。
+工作台的壁纸和原生毛玻璃复用 Prism 固定配置，主题库仍位于 `%LOCALAPPDATA%\CodexDreamSkin`。兼容脚本的 CDP 配置与工作台相互独立。详见[工作台的连接与恢复](./native-glass.md#本地使用与恢复)。
+
+Windows 兼容脚本的普通启动、失败回滚与恢复重开均从已注册的 `OpenAI.Codex` 包清单解析 AppUserModelId，并通过系统应用包激活接口完成。调试启动会额外使用独立的受管 CDP profile，因为 Chromium 136 起只有同时传入非默认 `--user-data-dir` 才接受 `--remote-debugging-port`。若新版 owl runtime 明确把 CDP 参数转换成 `codex://` 路径，调试启动会对同一个已验证 Store 包内的精确 `app\ChatGPT.exe` 做一次原始参数回退；ACL 拒绝或参数保留后仍无可信监听都会停止并回滚，不修改或接管 WindowsApps 权限。Issue #235 早期在 `26.715.10079.0` 与 `26.721.3404.0` 实机确认过这两种失败，其中 `26.721.3404.0` 的“保留参数但无监听”正是缺少非默认数据目录所致；报告者随后在 `26.803.10989.0` / Chromium `151.0.7922.76` 上用受管 profile 实机恢复了 CDP、`app://-/index.html` renderer 与完整主题注入验证。
 
 ### Linux
 
 | 用途 | 路径 |
 |------|------|
-| 源码（本整理包） | `Codex-Dream-Skin/linux/` |
+| 源码 | `GPT-Prism/linux/` |
 | 安装后引擎 | deb：`/opt/codex-dream-skin`；tar.gz：`~/.local/share/codex-dream-skin` |
 | 状态 / 日志 | `~/.local/state/codex-dream-skin`（themes/、images/、injector.log 等） |
 | Codex 配置 | `~/.codex/config.toml`（仅外观相关项可能被改，可恢复） |
@@ -73,8 +80,9 @@ Windows / macOS 那样的图形管理器或托盘，控制面是 `dreamskin` 终
 
 | 功能 | macOS | Windows | Linux |
 |------|:-----:|:-------:|:-----:|
-| 普通用户安装包 | ✅ DMG | ✅ Setup.exe | ✅ `.deb` + `tar.gz` |
-| 原生控制入口 | ✅ 菜单栏 App | ✅ 系统托盘 | ✅ 终端菜单（`dreamskin`） |
+| 仓库支持的打包格式 | DMG | Setup.exe、单文件 EXE | `.deb`、`tar.gz` |
+| Windows 原生毛玻璃 | — | [开发预览](./native-glass.md)，可单独开启或与受支持的壁纸混合 | — |
+| 原生控制入口 | ✅ 菜单栏 App | ✅ 工作台、系统托盘 | ✅ 终端菜单（`dreamskin`） |
 | 安装脚本 | ✅ | ✅ | ✅ |
 | 启动 + 注入 | ✅ | ✅ | ✅ |
 | 一键恢复 | ✅ | ✅ | ✅ |
@@ -113,9 +121,10 @@ Windows / macOS 那样的图形管理器或托盘，控制面是 `dreamskin` 终
 ### 平台差异
 
 - macOS 的选图脚本会把这些字段写入主题库，可通过 `--appearance`、`--focus-x`、`--focus-y`、`--safe-area`、`--task-mode` 设置。
-- Windows 安装会把运行所需的 `assets/`、`presets/`、`scripts/` 与可选内置运行时原子复制到 `%LOCALAPPDATA%\CodexDreamSkin\engine`，所有快捷方式均指向该受管副本，因此安装后可移动或删除源码目录。源码安装会保留「默认（无壁纸）」与 Gothic Void Crusade 两个本地参考主题；公开 Setup.exe 只使用已确认可分发的 Gothic Void Crusade 作为首次默认和可切换主题。系统托盘支持更换背景、保存当前主题、从「已保存主题」切换、暂停和恢复；图片与 `theme.json` 保存在主题仓库中，不写进 Codex 的 `config.toml`。安装会保留用户已有的 `appearanceTheme`；仅在识别到旧版精确托管的浅色三元组时按备份迁移。
+- Windows 兼容脚本安装会把运行所需的 `assets/`、`presets/`、`scripts/` 与可选内置运行时原子复制到 `%LOCALAPPDATA%\CodexDreamSkin\engine`，所有快捷方式均指向该受管副本，因此安装后可移动或删除源码目录。源码安装会保留「默认（无壁纸）」与 Gothic Void Crusade 两个本地参考主题；上游 Setup.exe 只使用已确认可分发的 Gothic Void Crusade 作为首次默认和可切换主题。系统托盘支持更换背景、保存当前主题、从「已保存主题」切换、暂停和恢复；图片与 `theme.json` 保存在主题仓库中，不写进 Codex 的 `config.toml`。安装会保留用户已有的 `appearanceTheme`；仅在识别到旧版精确托管的浅色三元组时按备份迁移。
 - Windows 渲染器仍支持在注入前用 `window.__CODEX_DREAM_SKIN_CONFIG__` 提供内存级可选覆盖（形状同上，颜色覆盖使用 `palette.accent`），但普通用户应优先使用持久化主题仓库与托盘。
-- Windows 管理器的「Wallpaper Engine」入口会扫描用户已经通过 Steam / Wallpaper Engine 下载到本机的 `steamapps\workshop\content\431960` 项目，并读取 Steam 的 `libraryfolders.vdf` 发现第二库。每个 `type: video` 的 MP4/WebM 或 `type: scene` 的 `scene.pkg` Workshop 项目只列出一次；用户可多选导入主页，之后从主页切换。视频继续直接引用或生成本地 1080p 流畅代理；Scene 自 v1.8.0 起由管理器一键拉起独立 GPL-3.0 渲染器（`SceneViewer.exe`，独立组件需放入 `%LOCALAPPDATA%\CodexDreamSkin\scene-runtime` 目录）在本机无头渲染成 H.264 流，再由管理器经带随机令牌的 `127.0.0.1` HTTP 回环流交给 renderer（新版 Codex 走直连渐进播放），MIT 主程序不链接或内嵌 GPL 代码。渲染器支持标准输入优雅退出，临时流位于 `%LOCALAPPDATA%\CodexDreamSkin\scene-stream`。Web、脚本壁纸暂不执行。每次启动或刷新主页都会重新校验 Workshop ID、库根目录、相对路径和文件存在性，取消订阅、移动或删除的条目会自动消失。
+- Windows 管理器的「Wallpaper Engine」入口会扫描用户已经通过 Steam / Wallpaper Engine 下载到本机的 `steamapps\workshop\content\431960` 项目，并读取 Steam 的 `libraryfolders.vdf` 发现第二库。每个 `type: video` 的 MP4/WebM 或 `type: scene` 的 `scene.pkg` Workshop 项目只列出一次；用户可多选导入主页，之后从主页切换。视频继续直接引用或生成本地 1080p 流畅代理。每次启动或刷新主页都会重新校验 Workshop ID、库根目录、相对路径和文件存在性，取消订阅、移动或删除的条目会自动消失。
+- [Windows 本地场景试用](../windows/README.md#wallpaper-engine-场景壁纸)优先使用已配置的外部 SceneViewer，不捆绑或下载该组件。未安装时，工作台验证同一 Steam 库内正在运行的官方 Wallpaper Engine 的签名，通过[官方命令行](https://help.wallpaperengine.io/en/functionality/cli.html#open-wallpaper)打开单独的屏外场景窗口。工作台仅采集该窗画面，不采集桌面或聊天内容。Windows 在内存中将画面编码为无声 H.264 流，通过带随机令牌的本机回环地址播放。目标 15 fps，横屏最高 2560×1440，竖屏最高 1440×2560。仅经工作台验证的内置场景流支持原生毛玻璃混合。渲染和编码需额外的 CPU、GPU 和内存资源。直接应用失败时尝试显示静态预览图。Web 壁纸暂不支持，场景脚本和声音由 Wallpaper Engine 控制。
 
 ### 主题 ZIP 与手动目录
 

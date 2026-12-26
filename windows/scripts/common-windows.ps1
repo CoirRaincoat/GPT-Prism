@@ -913,29 +913,54 @@ function ConvertTo-DreamSkinCodexInstall {
     [Parameter(Mandatory = $true)][object]$Package,
     [AllowNull()][object]$Manifest
   )
-  if ("$($Package.Name)" -ine 'OpenAI.Codex' -or -not $Package.InstallLocation -or
-    -not $Package.PackageFullName -or -not $Package.PackageFamilyName -or
-    "$($Package.SignatureKind)" -ine 'Store' -or [bool]$Package.IsDevelopmentMode) {
+  $packageFamilyName = "$($Package.PackageFamilyName)"
+  if (-not $packageFamilyName.Equals('OpenAI.Codex_2p2nqsd0c76g0') -or
+    -not "$($Package.Name)".Equals('OpenAI.Codex', [StringComparison]::OrdinalIgnoreCase) -or
+    -not $Package.InstallLocation -or -not $Package.PackageFullName -or
+    -not "$($Package.Status)".Equals('Ok', [StringComparison]::OrdinalIgnoreCase) -or
+    -not "$($Package.SignatureKind)".Equals('Store', [StringComparison]::OrdinalIgnoreCase) -or
+    $Package.IsDevelopmentMode -ne $false) {
     return $null
   }
   $packageRoot = "$($Package.InstallLocation)"
   $executable = Join-Path $packageRoot 'app\ChatGPT.exe'
-  if (-not (Test-Path -LiteralPath $executable)) { return $null }
+  if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { return $null }
   try {
     if (-not $PSBoundParameters.ContainsKey('Manifest')) {
       $Manifest = Get-AppxPackageManifest -Package $Package -ErrorAction Stop
     }
-    $applications = @($Manifest.Package.Applications.Application | Where-Object {
-      "$($_.Executable)".Replace('/', '\') -ieq 'app\ChatGPT.exe'
-    })
-    if ($applications.Count -ne 1) { return $null }
-    $applicationId = "$($applications[0].Id)"
+    # The Store can register two identities for ChatGPT.exe. Validate the
+    # entire set before selecting App, regardless of manifest order.
+    $applicationId = $null
+    $hasSkydive = $false
+    foreach ($entry in $Manifest.Package.Applications.Application) {
+      $id = "$($entry.Id)"
+      $relativePath = "$($entry.Executable)".Replace('/', '\')
+      if (-not $relativePath.Equals('app\ChatGPT.exe', [StringComparison]::OrdinalIgnoreCase)) {
+        # A different spelling of the same path cannot be an unrelated helper.
+        if ($id -in 'App', 'Skydive' -or
+          (Test-DreamSkinPathEqual -Left ([IO.Path]::Combine($packageRoot, $relativePath)) -Right $executable)) {
+          return $null
+        }
+        continue
+      }
+      if (-not "$($entry.EntryPoint)".Equals('Windows.FullTrustApplication')) { return $null }
+      # Check all namespaces so a second Parameters attribute cannot be hidden.
+      $parameters = @($entry.Attributes | Where-Object LocalName -eq 'Parameters')
+      if ($id.Equals('App')) {
+        if ($applicationId -or $parameters.Count -or $entry.PSObject.Properties['Parameters']) { return $null }
+        $applicationId = $id
+      } elseif ($id.Equals('Skydive')) {
+        if ($hasSkydive -or $parameters.Count -ne 1 -or
+          -not $parameters[0].LocalName.Equals('Parameters') -or
+          -not $parameters[0].Value.Equals('--open-skydive')) { return $null }
+        $hasSkydive = $true
+      } else {
+        return $null
+      }
+    }
+    if (-not $applicationId) { return $null }
   } catch {
-    return $null
-  }
-  $packageFamilyName = "$($Package.PackageFamilyName)"
-  if ($packageFamilyName -cnotmatch '^[A-Za-z0-9._-]{1,128}$' -or
-    $applicationId -cnotmatch '^[A-Za-z0-9._-]{1,64}$') {
     return $null
   }
   return [pscustomobject]@{
@@ -1317,11 +1342,46 @@ function Test-DreamSkinCdpPageTarget {
   }
 }
 
+function Read-DreamSkinCdpResponse {
+  param([int]$Port, [ValidateSet('list','version')][string]$Resource)
+  Assert-DreamSkinPort $Port
+  $limit = if ($Resource -eq 'list') { 1048576 } else { 16384 }
+  $request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$Port/json/$Resource")
+  $request.Proxy = $null
+  $request.AllowAutoRedirect = $false
+  $request.Timeout = 2000
+  $request.ReadWriteTimeout = 2000
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $response = $request.GetResponse()
+  try {
+    if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -gt $limit) { throw 'Invalid CDP response.' }
+    $stream = $response.GetResponseStream()
+    $bytes = [byte[]]::new($limit + 1)
+    $length = 0
+    do {
+      $count = $stream.Read($bytes, $length, $bytes.Length - $length)
+      $length += $count
+      if ($length -gt $limit -or $timer.ElapsedMilliseconds -gt 3000) { throw 'CDP response exceeded limits.' }
+    } while ($count)
+    if ($response.ContentLength -ge 0 -and $response.ContentLength -ne $length) { throw 'Truncated CDP response.' }
+    $raw = [Text.UTF8Encoding]::new($false, $true).GetString($bytes, 0, $length).Trim()
+    if ($Resource -eq 'list') {
+      if (!$raw.StartsWith('[') -or !$raw.EndsWith(']')) { throw 'Expected a target list.' }
+    } elseif (!$raw.StartsWith('{') -or !$raw.EndsWith('}')) { throw 'Expected a browser record.' }
+    # PowerShell 7 ConvertFrom-Json can accept truncated objects.
+    if ('System.Text.Json.JsonDocument' -as [type]) {
+      $document = [System.Text.Json.JsonDocument]::Parse($raw)
+      $document.Dispose()
+    }
+    return $raw
+  } finally { $response.Dispose() }
+}
+
 function Get-DreamSkinCdpTargets {
   param([int]$Port)
   try {
-    $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 2 `
-      -MaximumRedirection 0 -ErrorAction Stop
+    $raw = Read-DreamSkinCdpResponse $Port list
+    $targets = $raw | ConvertFrom-Json -ErrorAction Stop
     return @($targets | Where-Object { Test-DreamSkinCdpPageTarget -Target $_ -Port $Port })
   } catch {
     return @()
@@ -1336,8 +1396,8 @@ function Test-DreamSkinBrowserId {
 function Get-DreamSkinCdpBrowserIdentity {
   param([int]$Port)
   try {
-    $version = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -TimeoutSec 2 `
-      -MaximumRedirection 0 -ErrorAction Stop
+    $raw = Read-DreamSkinCdpResponse $Port version
+    $version = $raw | ConvertFrom-Json -ErrorAction Stop
     $webSocketUrl = "$($version.webSocketDebuggerUrl)"
     if (-not (Test-DreamSkinWebSocketUrl -Value $webSocketUrl -Port $Port)) { return $null }
     $uri = [Uri]$webSocketUrl

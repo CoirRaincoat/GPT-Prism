@@ -5,48 +5,50 @@ namespace CodexDreamSkin.Manager;
 internal static class Program
 {
   private const string MutexName = @"Local\CodexDreamSkin.Manager";
+  private const string ShowEventName = @"Local\GPT-Prism.Manager.Show";
 
   [STAThread]
   private static int Main(string[] args)
   {
-    // PerMonitorV2 must be active before the first window (including the
-    // single-instance notice below) so text and layout render natively at any
-    // DPI. The application manifest is the primary declaration; this call is
-    // the fallback when the manifest is stripped or the host ignores it.
-    Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-    Application.EnableVisualStyles();
-    Application.SetCompatibleTextRenderingDefault(false);
-
-    using var mutex = new Mutex(true, MutexName, out var createdNew);
-    if (!createdNew && !args.Contains("--self-test", StringComparer.OrdinalIgnoreCase))
-    {
-      MessageBox.Show(
-        ManagerLanguage.Text(
-          "Codex 动态壁纸已经在运行，请查看任务栏托盘。",
-          "Codex Dynamic Skin is already running. Open it from the system tray."),
-        ManagerLanguage.ProductName,
-        MessageBoxButtons.OK,
-        MessageBoxIcon.Information);
-      return 0;
-    }
-
+    var stage = "WinForms";
     try
     {
-      var runtime = new RuntimeProvisioner();
-      runtime.EnsureExtracted();
+      // Fallback if the host ignores the manifest. Set DPI before any window.
+      Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+      Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+      Application.EnableVisualStyles();
+      Application.SetCompatibleTextRenderingDefault(false);
 
       if (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase))
       {
-        return SelfTest.Run(runtime);
+        // A local build can share a version with an installed runtime. Never
+        // extract the test payload into the user's installation.
+        return SelfTest.Run();
       }
 
+      stage = "single-instance";
+      var minimized = args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
+      // Open the event first so requests during startup survive until Shown.
+      using var showRequest = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+      using var mutex = new Mutex(true, MutexName, out var createdNew);
+      if (!createdNew)
+      {
+        if (!minimized) showRequest.Set();
+        return 0;
+      }
+
+      stage = "runtime";
+      var runtime = new RuntimeProvisioner();
+      runtime.EnsureExtracted();
+
+      stage = "workbench";
       var settings = new SettingsStore();
       using var service = new DreamSkinService(runtime);
-      var minimized = args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
       Rectangle? previousBounds = null;
       var previousState = FormWindowState.Normal;
       var searchText = string.Empty;
       string? selectedWallpaper = null;
+      var showParameters = false;
       while (true)
       {
         using var form = new MainForm(service, settings, minimized)
@@ -54,6 +56,7 @@ internal static class Program
           RestoreSceneOnShow = previousBounds is null,
           SearchText = searchText,
           InitialWallpaperPath = selectedWallpaper,
+          OpenParameters = showParameters,
         };
         if (previousBounds is { } bounds)
         {
@@ -69,8 +72,9 @@ internal static class Program
           reopenBounds = reopenState == FormWindowState.Normal ? form.Bounds : form.RestoreBounds;
           searchText = form.SearchText;
           selectedWallpaper = form.SelectedWallpaperPath;
+          showParameters = form.ParametersOpen;
         };
-        Application.Run(form);
+        RunForm(form, showRequest);
         if (form.RequestedLanguage is not { } language)
         {
           break;
@@ -84,56 +88,149 @@ internal static class Program
     }
     catch (Exception exception)
     {
-      var logPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CodexDreamSkin",
-        "manager-error.log");
+      LogFailure(stage, exception);
+      return 1;
+    }
+  }
+
+  private static void RunForm(MainForm form, EventWaitHandle showRequest)
+  {
+    void OnShowRequest(object? state, bool timedOut)
+    {
       try
       {
-        Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-        File.AppendAllText(logPath, $"[{DateTimeOffset.Now:O}] {exception}\r\n");
+        form.BeginInvoke((Action)(() =>
+        {
+          if (!form.IsDisposed && !form.Disposing) form.ShowManager();
+        }));
       }
-      catch
+      catch (InvalidOperationException)
       {
-        // The original exception is more important than secondary logging.
+        // A callback already queued at shutdown can outlive the window handle.
       }
+    }
 
-      MessageBox.Show(
-        ManagerLanguage.Text(
-          $"启动失败：{exception.Message}\r\n\r\n日志：{logPath}",
-          $"Could not start: {exception.Message}\r\n\r\nLog: {logPath}"),
-        ManagerLanguage.ProductName,
-        MessageBoxButtons.OK,
-        MessageBoxIcon.Error);
-      return 1;
+    // Keep the session event across language changes, but only dispatch to
+    // the current window. A hidden tray window still pumps UI messages.
+    RegisteredWaitHandle? listener = null;
+    form.Shown += (_, _) => listener = ThreadPool.RegisterWaitForSingleObject(
+      showRequest, OnShowRequest, null, Timeout.Infinite, executeOnlyOnce: false);
+    try
+    {
+      Application.Run(form);
+    }
+    finally
+    {
+      listener?.Unregister(null);
+    }
+  }
+
+  private static void LogFailure(string stage, Exception exception)
+  {
+    try
+    {
+      var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+      if (!Path.IsPathFullyQualified(local)) return;
+      var directory = Path.Combine(local, "GPT-Prism");
+      var logPath = Path.Combine(directory, "manager-error.log");
+      RuntimeProvisioner.RejectRedirection(logPath);
+      Directory.CreateDirectory(directory);
+      RuntimeProvisioner.RejectRedirection(logPath);
+      // Messages and stack traces can contain private paths or user input.
+      File.AppendAllText(logPath,
+        $"[{DateTimeOffset.Now:O}] {stage} {exception.GetType().Name} 0x{exception.HResult:X8}\r\n");
+    }
+    catch
+    {
+      // A missing or unsafe log destination must not change the exit code.
     }
   }
 }
 
 internal static class SelfTest
 {
-  public static int Run(RuntimeProvisioner runtime)
+  public static int Run()
   {
     try
     {
-      runtime.ValidateExtractedPayload();
-      if (!WallpaperCatalog.IsSupported("sample.mp4") ||
-          !WallpaperCatalog.IsSupported("sample.webp") ||
-          WallpaperCatalog.IsSupported("sample.exe"))
+      var directory = Directory.CreateTempSubdirectory("gpt-prism-self-test-");
+      try
       {
-        return 2;
-      }
+        var runtime = new RuntimeProvisioner(directory.FullName);
+        runtime.EnsureExtracted();
+        if (!WallpaperCatalog.IsSupported("sample.mp4") ||
+            !WallpaperCatalog.IsSupported("sample.webp") ||
+            WallpaperCatalog.IsSupported("sample.exe"))
+        {
+          return 2;
+        }
 
-      var version = Assembly.GetExecutingAssembly().GetName().Version;
-      if (version is null)
-      {
-        return 3;
+        if (Assembly.GetExecutingAssembly().GetName().Version is null)
+        {
+          return 3;
+        }
+        if (!RunnerReportsSafeErrors(runtime)) return 6;
+        return RunnerReturnsAfterParentExit(runtime) ? 0 : 5;
       }
-      return RunnerReturnsAfterParentExit(runtime) ? 0 : 5;
+      finally
+      {
+        directory.Delete(recursive: true);
+      }
     }
     catch
     {
       return 4;
+    }
+  }
+
+  private static bool RunnerReportsSafeErrors(RuntimeProvisioner runtime)
+  {
+    // Exercise Windows PowerShell's real -File error formatter with no Appx
+    // discovery or client startup. All files are in the temporary payload.
+    var script = Path.Combine(runtime.ScriptsRoot, "runner-error.ps1");
+    File.WriteAllText(script, """
+      param([string]$Title)
+      $ErrorActionPreference = 'Stop'
+      [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
+      . (Join-Path $PSScriptRoot 'common-windows.ps1')
+      function Get-DreamSkinRegisteredCodexInstalls { @() }
+      [pscustomobject]@{ title = $Title } | ConvertTo-Json -Compress
+      Get-DreamSkinCodexInstall
+      """, new System.Text.UTF8Encoding(false));
+    const string title = "测试壁纸 $name & 'private'";
+    var result = new PowerShellRunner(runtime)
+      .RunScriptAsync(script, new[] { "-Title", title }, timeoutMilliseconds: 10_000)
+      .GetAwaiter().GetResult();
+    if (result.ExitCode != 1 || result.StandardError.Contains('\uFFFD') ||
+        string.IsNullOrEmpty(result.StandardOutput)) return false;
+    using var json = System.Text.Json.JsonDocument.Parse(result.StandardOutput);
+    if (json.RootElement.GetProperty("title").GetString() != title) return false;
+
+    static string Message(ProcessResult result)
+    {
+      try { result.ThrowIfFailed("Test"); }
+      catch (InvalidOperationException error) { return error.Message; }
+      return "";
+    }
+
+    var previous = ManagerLanguage.Selection;
+    try
+    {
+      ManagerLanguage.RefreshSelection(LanguagePreference.Chinese);
+      var chinese = Message(result);
+      ManagerLanguage.RefreshSelection(LanguagePreference.English);
+      var english = Message(result);
+      const string trace = "private\\path.ps1\r\n+ CategoryInfo : private";
+      return chinese.Contains("无法验证官方 OpenAI.Codex") && english.Contains("could not be verified") &&
+        !new[] { chinese, english }.Any(text => text.Contains('\n') || text.Contains("private") || text.Contains(".ps1")) &&
+        Message(new ProcessResult(1, title, "Prism profile is busy.\r\n" + trace)).Contains("profile is in use") &&
+        Message(new ProcessResult(7, title, trace)) == "Test failed (exit code 7)." &&
+        Message(new ProcessResult(7, title, "")) == "Test failed (exit code 7)." &&
+        Message(new ProcessResult(0, title, trace)) == "";
+    }
+    finally
+    {
+      ManagerLanguage.RefreshSelection(previous);
     }
   }
 

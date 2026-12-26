@@ -31,6 +31,8 @@
   <ItemGroup>
     <Compile Include="..\..\shared\ActionButton.cs" Link="ActionButton.cs" />
     <Compile Include="..\..\shared\ManagerLanguage.cs" Link="ManagerLanguage.cs" />
+    <Compile Include="..\..\scripts\ClientWindows.cs" Link="ClientWindows.cs" />
+    <EmbeddedResource Include="..\..\scripts\ClientWindows.cs" LogicalName="DreamSkin.Engine.scripts.ClientWindows.cs" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="CodexDreamSkin.Brand.ico" />
     <EmbeddedResource Include="..\..\assets\blank.png" LogicalName="DreamSkin.Engine.assets.blank.png" />
     <EmbeddedResource Include="..\..\assets\compat-profile-client.mjs" LogicalName="DreamSkin.Engine.assets.compat-profile-client.mjs" />
@@ -45,6 +47,12 @@
     <EmbeddedResource Include="..\..\scripts\config-utf8.ps1" LogicalName="DreamSkin.Engine.scripts.config-utf8.ps1" />
     <EmbeddedResource Include="..\..\scripts\image-metadata.mjs" LogicalName="DreamSkin.Engine.scripts.image-metadata.mjs" />
     <EmbeddedResource Include="..\..\scripts\injector.mjs" LogicalName="DreamSkin.Engine.scripts.injector.mjs" />
+    <EmbeddedResource Include="..\..\scripts\GlassWindow.cs" LogicalName="DreamSkin.Engine.scripts.GlassWindow.cs" />
+    <EmbeddedResource Include="..\..\scripts\glass-install.ps1" LogicalName="DreamSkin.Engine.scripts.glass-install.ps1" />
+    <EmbeddedResource Include="..\..\scripts\glass-wallpaper.ps1" LogicalName="DreamSkin.Engine.scripts.glass-wallpaper.ps1" />
+    <EmbeddedResource Include="..\..\scripts\prism-wallpaper.ps1" LogicalName="DreamSkin.Engine.scripts.prism-wallpaper.ps1" />
+    <EmbeddedResource Include="..\..\scripts\native-glass.ps1" LogicalName="DreamSkin.Engine.scripts.native-glass.ps1" />
+    <EmbeddedResource Include="..\..\scripts\native-glass.mjs" LogicalName="DreamSkin.Engine.scripts.native-glass.mjs" />
     <EmbeddedResource Include="..\..\scripts\install-dream-skin.ps1" LogicalName="DreamSkin.Engine.scripts.install-dream-skin.ps1" />
     <EmbeddedResource Include="..\..\scripts\localization-windows.ps1" LogicalName="DreamSkin.Engine.scripts.localization-windows.ps1" />
     <EmbeddedResource Include="..\..\scripts\manager-command.ps1" LogicalName="DreamSkin.Engine.scripts.manager-command.ps1" />

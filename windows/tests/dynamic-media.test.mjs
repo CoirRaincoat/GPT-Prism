@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -6,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  connectPreview,
   isOpacityOnlyThemeChange,
   loadPayload,
   setOpacityOnSession,
@@ -45,7 +47,7 @@ const runManagerCommand = (argumentsList) => new Promise((resolve, reject) => {
   const child = spawn("powershell.exe", [
     "-NoProfile",
     "-ExecutionPolicy",
-    "Bypass",
+    "RemoteSigned",
     "-File",
     managerCommandPath,
     ...argumentsList,
@@ -252,13 +254,16 @@ try {
     });
     await new Promise((resolve, reject) => {
       sceneStreamServer.once("error", reject);
-      sceneStreamServer.listen(17866, "127.0.0.1", resolve);
+      // Fixed ports can fall inside a Windows excluded TCP range.
+      sceneStreamServer.listen(0, "127.0.0.1", resolve);
     });
     try {
+      const liveUrl = new URL(streamUrl);
+      liveUrl.port = String(sceneStreamServer.address().port);
       const sceneApplied = await runManagerCommand([
         "-Action", "UseSceneStream",
         "-Path", path.join(sceneWorkshopDirectory, "scene.pkg"),
-        "-StreamUrl", streamUrl,
+        "-StreamUrl", liveUrl.href,
         "-StateRoot", sceneStateRoot,
       ]);
       assert.equal(sceneApplied.code, 0, sceneApplied.stderr);
@@ -266,7 +271,7 @@ try {
       assert.equal(sceneAppliedPayload.mediaType, "scene");
       const checkedAppliedScene = await runInjector(path.join(sceneStateRoot, "active-theme"));
       assert.equal(checkedAppliedScene.code, 0, checkedAppliedScene.stderr);
-      assert.equal(JSON.parse(checkedAppliedScene.stdout).media.streamUrl, streamUrl);
+      assert.equal(JSON.parse(checkedAppliedScene.stdout).media.streamUrl, liveUrl.href);
     } finally {
       await new Promise((resolve) => sceneStreamServer.close(resolve));
     }
@@ -362,6 +367,46 @@ try {
   assert.equal(isOpacityOnlyThemeChange(previousTheme, opacityTheme), true);
   opacityTheme.theme.media.playbackRate = 1.25;
   assert.equal(isOpacityOnlyThemeChange(previousTheme, opacityTheme), false);
+  const original = { ...previousTheme, mediaStamp: "original",
+    theme: { ...previousTheme.theme, ui: "wallpaper-only", artKey: "before" } };
+  const adjusted = structuredClone(original);
+  adjusted.theme.artKey = "after";
+  adjusted.theme.userTransparency = 41;
+  assert.equal(isOpacityOnlyThemeChange(original, adjusted), true);
+  adjusted.theme.media.opacity = 0;
+  assert.equal(isOpacityOnlyThemeChange(original, adjusted), true);
+  assert.equal(isOpacityOnlyThemeChange(original, { ...adjusted, mediaStamp: "replacement" }), false);
+  assert.equal(isOpacityOnlyThemeChange(original, { ...adjusted, safeCss: "different" }), false);
+  const channel = new EventEmitter();
+  channel.destroy = () => channel.emit("close");
+  const samples = [];
+  const target = { async evaluate(text) { samples.push(text); } };
+  const idle = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(connectPreview("../", () => target), null);
+  const preview = connectPreview("a".repeat(32), () => target, () => channel);
+  try {
+    channel.emit("data", Buffer.from([0, 30]));
+    assert.equal(samples.length, 0);
+    channel.emit("data", Buffer.from([255, 0, 31, 0, 0, 55, 80]));
+    await idle();
+    assert.equal(samples.length, 2);
+    assert.match(samples[1], /0\.55, "wallpaper"/);
+    assert.match(samples[1], /0\.8, "wallpaper"/);
+    channel.emit("data", Buffer.from([1, 255, 255]));
+    const handoff = preview.checkpoint();
+    channel.emit("data", Buffer.from([0, 0, 100]));
+    handoff();
+    await idle();
+    assert.equal(samples.length, 3);
+    channel.emit("data", Buffer.from([1, 255, 255]));
+    preview.checkpoint()();
+    await idle();
+    assert.equal(samples.length, 4);
+    assert.match(samples[3], /null, "wallpaper"/);
+    channel.emit("data", Buffer.from([0, 129, 255]));
+    await idle();
+    assert.equal(samples.length, 4);
+  } finally { preview.close(); }
 
   const invalidDirectory = path.join(temporary, "invalid");
   await fs.mkdir(invalidDirectory);

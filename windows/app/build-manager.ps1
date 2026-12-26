@@ -72,7 +72,7 @@ if ((Get-Item -LiteralPath $nodeLicense).Length -lt 1000) {
 }
 
 if (-not $SkipWindowsTests) {
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass `
+  & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned `
     -File (Join-Path $windowsRoot 'tests\run-tests.ps1')
   if ($LASTEXITCODE -ne 0) { throw 'Windows regression tests failed.' }
 }
@@ -109,7 +109,7 @@ try {
   if (-not (Test-Path -LiteralPath $publishedExe -PathType Leaf)) {
     throw 'Single-file publish did not produce CodexDreamSkinManager.exe.'
   }
-  $selfTest = Start-Process -FilePath $publishedExe -ArgumentList '--self-test' -Wait -PassThru
+  $selfTest = Start-Process -FilePath $publishedExe -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
   if ($selfTest.ExitCode -ne 0) {
     throw "Published manager self-test failed with exit code $($selfTest.ExitCode)."
   }

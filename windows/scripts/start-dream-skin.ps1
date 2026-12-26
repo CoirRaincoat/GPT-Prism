@@ -3,6 +3,7 @@ param(
   [int]$Port = 9335,
   [switch]$RestartExisting,
   [switch]$PromptRestart,
+  [switch]$PrismWindow,
   [string]$ProfilePath,
   [switch]$ForegroundInjector,
   [ValidateRange(0, 300000)][int]$OperationLockTimeoutMilliseconds = 0,
@@ -12,6 +13,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) {
+  [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
+}
 $PortExplicit = $PSBoundParameters.ContainsKey('Port')
 $ProfilePathExplicit = $PSBoundParameters.ContainsKey('ProfilePath') -and [bool]$ProfilePath
 $Injector = Join-Path $PSScriptRoot 'injector.mjs'
@@ -108,10 +112,15 @@ $startFailureCategory = 'internal-start-failure'
 $appearanceTransaction = $null
 $appearanceRecovery = 'not-needed'
 $themeSelectionTransaction = $null
+$prismBinding = $null
 try {
   $operationLock = Enter-DreamSkinOperationLock `
     -TimeoutMilliseconds $OperationLockTimeoutMilliseconds
   Assert-DreamSkinPort -Port $Port
+  if ($PrismWindow -and ($PortExplicit -or $ProfilePathExplicit -or $PromptRestart -or
+      $RestartExisting -or $ForegroundInjector -or $SavedThemeDirectory)) {
+    throw 'Incompatible workbench launch options.'
+  }
   if ($SavedThemeDirectory -and $ForegroundInjector) {
     throw 'Saved-theme selection requires the verified background startup operation.'
   }
@@ -128,10 +137,12 @@ try {
   $language = Resolve-DreamSkinLanguage -StateRoot $StateRoot
   $themePaths = Get-DreamSkinThemePaths -StateRoot $StateRoot
   Ensure-DreamSkinManagedDirectory -Path $themePaths.Root -Root $themePaths.Root
-  $configPaths = Resolve-DreamSkinConfigPaths -StateRoot $StateRoot -BindBackup
-  $ConfigPath = $configPaths.ConfigPath
-  $BackupPath = $configPaths.BackupPath
-  if (-not $ProfilePathExplicit) {
+  if (!$PrismWindow) {
+    $configPaths = Resolve-DreamSkinConfigPaths -StateRoot $StateRoot -BindBackup
+    $ConfigPath = $configPaths.ConfigPath
+    $BackupPath = $configPaths.BackupPath
+  }
+  if (!$PrismWindow -and -not $ProfilePathExplicit) {
     # Chromium 136+ ignores remote-debugging switches for its default data
     # directory. Keep Dream Skin on a separate persistent profile so current
     # Codex builds can expose CDP without weakening or modifying the official
@@ -150,278 +161,307 @@ try {
     throw 'A newer pause request superseded this theme apply before renderer verification.'
   }
 
+  if ($PrismWindow) {
+    Assert-DreamSkinNoReparseComponents -Path $StatePath
+    if ((Test-Path -LiteralPath $StatePath) -and (Get-Item -LiteralPath $StatePath).Length -gt 65536) {
+      throw 'Oversized wallpaper state.'
+    }
+  }
   $previousState = Read-DreamSkinState -Path $StatePath
-  if (-not $PortExplicit -and $null -ne $previousState -and $previousState.port) {
-    $savedPort = [int]$previousState.port
-    Assert-DreamSkinPort -Port $savedPort
-    $Port = $savedPort
-  }
-  $savedPathCandidate = Get-DreamSkinCodexStatePathCandidate -State $previousState
-  $savedCodex = Get-DreamSkinCodexInstallFromState -State $previousState
-  $candidateMatchesCurrent = [bool]($null -ne $savedPathCandidate -and
-    (Test-DreamSkinPathEqual -Left $savedPathCandidate.PackageRoot -Right $currentCodex.PackageRoot) -and
-    (Test-DreamSkinPathEqual -Left $savedPathCandidate.Executable -Right $currentCodex.Executable))
-  if ($null -ne $savedPathCandidate -and $null -eq $savedCodex -and -not $candidateMatchesCurrent) {
-    $unverifiedSavedRunning = (Get-DreamSkinCodexProcesses -Codex $savedPathCandidate).Count -gt 0
-    $unverifiedSavedOwnsPort = Test-DreamSkinCodexPortOwner -Port $Port -Codex $savedPathCandidate
-    if ($unverifiedSavedRunning -or $unverifiedSavedOwnsPort) {
-      throw 'The saved Codex path is still active but no longer matches a registered OpenAI.Codex package. Close it manually; state was preserved.'
-    }
-  }
-
-  $currentProcesses = @(Get-DreamSkinCodexProcesses -Codex $currentCodex)
-  $codexToStop = $currentCodex
-  $cdpIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $currentCodex
-  if ($null -eq $cdpIdentity) {
-    # After a Store auto-update the running (older) package still owns the
-    # verified endpoint while Get-DreamSkinCodexInstall already resolves to
-    # the new one.  Adopt the running install instead of restarting it.
-    $runningRegistered = Get-DreamSkinVerifiedCdpIdentityForAnyRegistered -Port $Port
-    if ($null -ne $runningRegistered) {
-      $cdpIdentity = $runningRegistered.Identity
-      $codex = $runningRegistered.Codex
-      $codexToStop = $runningRegistered.Codex
-    }
-  }
-  $savedIsDifferent = [bool]($null -ne $savedCodex -and
-    -not (Test-DreamSkinPathEqual -Left $savedCodex.Executable -Right $currentCodex.Executable))
-  if ($savedIsDifferent) {
-    $savedProcesses = Get-DreamSkinCodexProcesses -Codex $savedCodex
-    $savedOwnsPort = Test-DreamSkinCodexPortOwner -Port $Port -Codex $savedCodex
-    if ($currentProcesses.Count -gt 0 -and ($savedProcesses.Count -gt 0 -or $savedOwnsPort)) {
-      throw 'Multiple registered Codex package versions are active. Close them manually before starting Dream Skin.'
-    }
-    if ($savedProcesses.Count -gt 0 -or $savedOwnsPort) {
-      if ($savedOwnsPort -and $savedProcesses.Count -eq 0) {
-        throw 'The saved Codex listener is active but its process cannot be managed safely; state was preserved.'
-      }
-      $savedIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $savedCodex
-      if ($null -ne $savedIdentity) {
-        $codex = $savedCodex
-        $codexToStop = $savedCodex
-        $cdpIdentity = $savedIdentity
-        Write-Warning 'Reapplying Dream Skin to the still-running registered Codex version; the current Store version will be used after that app exits.'
-      } else {
-        $codexToStop = $savedCodex
-        $currentProcesses = $savedProcesses
-      }
-    }
-  }
-  $pendingAppearanceTransaction = Test-DreamSkinPendingAppearanceTransaction `
-    -BackupPath $BackupPath
-  if ($pendingAppearanceTransaction) {
-    # A previous process ended before it could commit or recover appearance.
-    # Do not reuse its live session: the locked restart path closes Codex first,
-    # then Install-DreamSkinBaseTheme performs the durable three-way recovery.
-    $appearanceRecovery = 'blocked'
-    $cdpIdentity = $null
-  }
-  $debugReady = $null -ne $cdpIdentity
-  $hiddenSessionIdentity = $null
-  if ($PromptRestart -and -not $RestartExisting -and $debugReady) {
-    $visibility = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
-      $Injector, '--verify', '--port', "$Port", '--browser-id', $cdpIdentity.BrowserId,
-      '--theme-dir', $themePaths.Active, '--timeout-ms', '5000') -SeparateStderr
-    if (Test-DreamSkinHiddenVerificationOutput -Output $visibility.Output) {
-      $hiddenSessionIdentity = $cdpIdentity
-      $debugReady = $false
-    }
-  }
-  # Explicit restart must also replace a still-live CDP session. Closing the
-  # last Owl window leaves that session alive, so treating the listener as a
-  # reason to ignore -RestartExisting strands the renderer in hidden state.
-  if ($RestartExisting -and $debugReady) {
-    $cdpIdentity = $null
-    $debugReady = $false
-  }
-  $codexProcesses = @(if (Test-DreamSkinPathEqual -Left $codexToStop.Executable -Right $currentCodex.Executable) {
-    $currentProcesses
+  if ($PrismWindow) {
+    . (Join-Path (Split-Path -Parent $Injector) 'prism-wallpaper.ps1')
+    $prismBinding = Start-PrismWallpaperWindow $codex $previousState $node.Path
+    $Port = $prismBinding.Port
+    $ProfilePath = $prismBinding.Profile
+    $cdpIdentity = $prismBinding.Identity
+    if ($prismBinding.Launched) { $previousState = $null }
+    # Only the isolated-window rollback may close a workbench session.
+    $launchedWithCdp = $false
+    $skinLooksRendered = $false
   } else {
-    Get-DreamSkinCodexProcesses -Codex $codexToStop
-  })
-  $closedExistingCodex = $false
-  if (-not $debugReady -and $codexProcesses.Count -gt 0) {
-    $restartAuthorized = [bool]$RestartExisting
-    if (-not $restartAuthorized -and $PromptRestart) {
-      $restartAuthorized = Confirm-DreamSkinRestart -Message `
-        (Get-DreamSkinText -Key 'RestartPrompt' -Language $language)
-      if (-not $restartAuthorized) {
-        Write-Host (Get-DreamSkinText -Key 'LaunchCancelled' -Language $language)
-        exit 0
+    if (-not $PortExplicit -and $null -ne $previousState -and $previousState.port) {
+      $savedPort = [int]$previousState.port
+      Assert-DreamSkinPort -Port $savedPort
+      $Port = $savedPort
+    }
+    $savedPathCandidate = Get-DreamSkinCodexStatePathCandidate -State $previousState
+    $savedCodex = Get-DreamSkinCodexInstallFromState -State $previousState
+    $candidateMatchesCurrent = [bool]($null -ne $savedPathCandidate -and
+      (Test-DreamSkinPathEqual -Left $savedPathCandidate.PackageRoot -Right $currentCodex.PackageRoot) -and
+      (Test-DreamSkinPathEqual -Left $savedPathCandidate.Executable -Right $currentCodex.Executable))
+    if ($null -ne $savedPathCandidate -and $null -eq $savedCodex -and -not $candidateMatchesCurrent) {
+      $unverifiedSavedRunning = (Get-DreamSkinCodexProcesses -Codex $savedPathCandidate).Count -gt 0
+      $unverifiedSavedOwnsPort = Test-DreamSkinCodexPortOwner -Port $Port -Codex $savedPathCandidate
+      if ($unverifiedSavedRunning -or $unverifiedSavedOwnsPort) {
+        throw 'The saved Codex path is still active but no longer matches a registered OpenAI.Codex package. Close it manually; state was preserved.'
       }
     }
-    if (-not $restartAuthorized) {
-      throw 'Codex is open without a verified Dream Skin CDP endpoint. Close it first or explicitly use -RestartExisting.'
-    }
-    if ($null -ne $hiddenSessionIdentity) {
-      $latestIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codexToStop
-      if ($null -eq $latestIdentity -or
-        $latestIdentity.BrowserId -cne $hiddenSessionIdentity.BrowserId) {
-        throw 'The hidden Codex session changed during restart confirmation; no process was stopped.'
+
+    $currentProcesses = @(Get-DreamSkinCodexProcesses -Codex $currentCodex)
+    $codexToStop = $currentCodex
+    $cdpIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $currentCodex
+    if ($null -eq $cdpIdentity) {
+      # After a Store auto-update the running (older) package still owns the
+      # verified endpoint while Get-DreamSkinCodexInstall already resolves to
+      # the new one.  Adopt the running install instead of restarting it.
+      $runningRegistered = Get-DreamSkinVerifiedCdpIdentityForAnyRegistered -Port $Port
+      if ($null -ne $runningRegistered) {
+        $cdpIdentity = $runningRegistered.Identity
+        $codex = $runningRegistered.Codex
+        $codexToStop = $runningRegistered.Codex
       }
+    }
+    $savedIsDifferent = [bool]($null -ne $savedCodex -and
+      -not (Test-DreamSkinPathEqual -Left $savedCodex.Executable -Right $currentCodex.Executable))
+    if ($savedIsDifferent) {
+      $savedProcesses = Get-DreamSkinCodexProcesses -Codex $savedCodex
+      $savedOwnsPort = Test-DreamSkinCodexPortOwner -Port $Port -Codex $savedCodex
+      if ($currentProcesses.Count -gt 0 -and ($savedProcesses.Count -gt 0 -or $savedOwnsPort)) {
+        throw 'Multiple registered Codex package versions are active. Close them manually before starting Dream Skin.'
+      }
+      if ($savedProcesses.Count -gt 0 -or $savedOwnsPort) {
+        if ($savedOwnsPort -and $savedProcesses.Count -eq 0) {
+          throw 'The saved Codex listener is active but its process cannot be managed safely; state was preserved.'
+        }
+        $savedIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $savedCodex
+        if ($null -ne $savedIdentity) {
+          $codex = $savedCodex
+          $codexToStop = $savedCodex
+          $cdpIdentity = $savedIdentity
+          Write-Warning 'Reapplying Dream Skin to the still-running registered Codex version; the current Store version will be used after that app exits.'
+        } else {
+          $codexToStop = $savedCodex
+          $currentProcesses = $savedProcesses
+        }
+      }
+    }
+    $pendingAppearanceTransaction = Test-DreamSkinPendingAppearanceTransaction `
+      -BackupPath $BackupPath
+    if ($pendingAppearanceTransaction) {
+      # A previous process ended before it could commit or recover appearance.
+      # Do not reuse its live session: the locked restart path closes Codex first,
+      # then Install-DreamSkinBaseTheme performs the durable three-way recovery.
+      $appearanceRecovery = 'blocked'
       $cdpIdentity = $null
     }
-    Stop-DreamSkinCodex -Codex $codexToStop -AllowForce
-    $closedExistingCodex = $true
-    $codex = $currentCodex
-  }
-
-  $launchedWithCdp = $false
-  $debugLaunchAttempted = $false
-  $debugLaunch = $null
-  $debugLaunchBaselineProcessIds = @()
-  # Set by the verify loop when the renderer reports a visible, structurally
-  # complete skin even though verification did not pass overall.
-  $skinLooksRendered = $false
-  try {
-    if ($pendingAppearanceTransaction) {
-      $startFailureCategory = 'state-reconciliation-failed'
-      try {
-        $pendingRecovery = Resolve-DreamSkinPendingAppearanceTransaction `
-          -ConfigPath $ConfigPath -BackupPath $BackupPath
-        if ($null -ne $pendingRecovery -and
-          ($pendingRecovery.ConflictedKeys.Count -gt 0 -or
-            "$($pendingRecovery.MarkerStatus)" -ceq 'conflict-preserved')) {
-          Write-Warning 'Interrupted appearance recovery preserved newer user changes.'
+    $debugReady = $null -ne $cdpIdentity
+    $hiddenSessionIdentity = $null
+    if ($PromptRestart -and -not $RestartExisting -and $debugReady) {
+      $visibility = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
+        $Injector, '--verify', '--port', "$Port", '--browser-id', $cdpIdentity.BrowserId,
+        '--theme-dir', $themePaths.Active, '--timeout-ms', '5000') -SeparateStderr
+      if (Test-DreamSkinHiddenVerificationOutput -Output $visibility.Output) {
+        $hiddenSessionIdentity = $cdpIdentity
+        $debugReady = $false
+      }
+    }
+    # Explicit restart must also replace a still-live CDP session. Closing the
+    # last Owl window leaves that session alive, so treating the listener as a
+    # reason to ignore -RestartExisting strands the renderer in hidden state.
+    if ($RestartExisting -and $debugReady) {
+      $cdpIdentity = $null
+      $debugReady = $false
+    }
+    $codexProcesses = @(if (Test-DreamSkinPathEqual -Left $codexToStop.Executable -Right $currentCodex.Executable) {
+      $currentProcesses
+    } else {
+      Get-DreamSkinCodexProcesses -Codex $codexToStop
+    })
+    $closedExistingCodex = $false
+    if (-not $debugReady -and $codexProcesses.Count -gt 0) {
+      $restartAuthorized = [bool]$RestartExisting
+      if (-not $restartAuthorized -and $PromptRestart) {
+        $restartAuthorized = Confirm-DreamSkinRestart -Message `
+          (Get-DreamSkinText -Key 'RestartPrompt' -Language $language)
+        if (-not $restartAuthorized) {
+          Write-Host (Get-DreamSkinText -Key 'LaunchCancelled' -Language $language)
+          exit 0
         }
-        $pendingAppearanceTransaction = $false
-      } catch {
-        $appearanceRecovery = 'blocked'
-        throw 'Interrupted startup appearance could not be recovered safely; config was preserved.'
       }
+      if (-not $restartAuthorized) {
+        throw 'Codex is open without a verified Dream Skin CDP endpoint. Close it first or explicitly use -RestartExisting.'
+      }
+      if ($null -ne $hiddenSessionIdentity) {
+        $latestIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codexToStop
+        if ($null -eq $latestIdentity -or
+          $latestIdentity.BrowserId -cne $hiddenSessionIdentity.BrowserId) {
+          throw 'The hidden Codex session changed during restart confirmation; no process was stopped.'
+        }
+        $cdpIdentity = $null
+      }
+      Stop-DreamSkinCodex -Codex $codexToStop -AllowForce
+      $closedExistingCodex = $true
+      $codex = $currentCodex
     }
-    if ($SavedThemeDirectory) {
-      # Selection belongs to this locked child, after consent and before launch.
-      # Reuse the community apply snapshot contract without its UI entry point.
-      . (Join-Path (Split-Path -Parent $Injector) 'apply-community-theme.ps1') -FunctionsOnly
-      $snapshot = Join-Path $StateRoot ('.tray-apply-' + [guid]::NewGuid().ToString('N'))
-      $previousFingerprint = Get-DreamSkinThemeRuntimeContentFingerprint -ThemeDirectory $themePaths.Active
-      $null = Copy-DreamSkinActiveThemeSnapshot -Paths $themePaths -Destination $snapshot
-      if ((Get-DreamSkinThemeRuntimeContentFingerprint -ThemeDirectory $snapshot) -cne $previousFingerprint) {
-        throw 'The active theme changed while its rollback snapshot was being copied.'
-      }
-      try {
-        $null = Use-DreamSkinSavedTheme -ThemeDirectory $SavedThemeDirectory -StateRoot $StateRoot
-        $selectedFingerprint = Get-DreamSkinThemeRuntimeContentFingerprint -ThemeDirectory $themePaths.Active
-      } catch {
-        # A partial write is still ours: no lock has been released since snapshot.
-        $selectionError = $_
-        $null = Restore-DreamSkinActiveThemeSnapshot -SnapshotDirectory $snapshot `
-          -StateRoot $StateRoot -ExpectedContentFingerprint $previousFingerprint
-        Remove-DreamSkinManagedDirectoryVerified -Path $snapshot -Root $StateRoot
-        throw $selectionError
-      }
-      $themeSelectionTransaction = [pscustomobject]@{
-        Snapshot = $snapshot; PreviousFingerprint = $previousFingerprint
-        SelectedFingerprint = $selectedFingerprint
-      }
-    }
-    if ($null -eq (Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codex)) {
-      $activeAppearance = Get-DreamSkinActiveThemeAppearance -ThemeDirectory $themePaths.Active
-      if ($activeAppearance -eq 'none') {
-        # Wallpaper-only themes (the default) never read or write Codex
-        # config.toml: no appearanceTheme pin, no managed keys, no transaction.
-        $appearanceTransaction = $null
-        $appearanceRecovery = 'not-needed'
-      } else {
-        # Codex is closed on this path; sync the appearanceTheme pin to the
-        # active theme before launching (config writes race the app while it runs).
+
+    $launchedWithCdp = $false
+    $debugLaunchAttempted = $false
+    $debugLaunch = $null
+    $debugLaunchBaselineProcessIds = @()
+    # Set by the verify loop when the renderer reports a visible, structurally
+    # complete skin even though verification did not pass overall.
+    $skinLooksRendered = $false
+    try {
+      if ($pendingAppearanceTransaction) {
+        $startFailureCategory = 'state-reconciliation-failed'
         try {
-          $appearanceTransaction = Install-DreamSkinBaseTheme `
-            -ConfigPath $ConfigPath -BackupPath $BackupPath `
-            -AppearanceTheme $activeAppearance `
-            -PassThruTransaction
-          if ($null -ne $appearanceTransaction) { $appearanceRecovery = 'retained' }
+          $pendingRecovery = Resolve-DreamSkinPendingAppearanceTransaction `
+            -ConfigPath $ConfigPath -BackupPath $BackupPath
+          if ($null -ne $pendingRecovery -and
+            ($pendingRecovery.ConflictedKeys.Count -gt 0 -or
+              "$($pendingRecovery.MarkerStatus)" -ceq 'conflict-preserved')) {
+            Write-Warning 'Interrupted appearance recovery preserved newer user changes.'
+          }
+          $pendingAppearanceTransaction = $false
         } catch {
+          $appearanceRecovery = 'blocked'
+          throw 'Interrupted startup appearance could not be recovered safely; config was preserved.'
+        }
+      }
+      if ($SavedThemeDirectory) {
+        # Selection belongs to this locked child, after consent and before launch.
+        # Reuse the community apply snapshot contract without its UI entry point.
+        . (Join-Path (Split-Path -Parent $Injector) 'apply-community-theme.ps1') -FunctionsOnly
+        $snapshot = Join-Path $StateRoot ('.tray-apply-' + [guid]::NewGuid().ToString('N'))
+        $previousFingerprint = Get-DreamSkinThemeRuntimeContentFingerprint -ThemeDirectory $themePaths.Active
+        $null = Copy-DreamSkinActiveThemeSnapshot -Paths $themePaths -Destination $snapshot
+        if ((Get-DreamSkinThemeRuntimeContentFingerprint -ThemeDirectory $snapshot) -cne $previousFingerprint) {
+          throw 'The active theme changed while its rollback snapshot was being copied.'
+        }
+        try {
+          $null = Use-DreamSkinSavedTheme -ThemeDirectory $SavedThemeDirectory -StateRoot $StateRoot
+          $selectedFingerprint = Get-DreamSkinThemeRuntimeContentFingerprint -ThemeDirectory $themePaths.Active
+        } catch {
+          # A partial write is still ours: no lock has been released since snapshot.
+          $selectionError = $_
+          $null = Restore-DreamSkinActiveThemeSnapshot -SnapshotDirectory $snapshot `
+            -StateRoot $StateRoot -ExpectedContentFingerprint $previousFingerprint
+          Remove-DreamSkinManagedDirectoryVerified -Path $snapshot -Root $StateRoot
+          throw $selectionError
+        }
+        $themeSelectionTransaction = [pscustomobject]@{
+          Snapshot = $snapshot; PreviousFingerprint = $previousFingerprint
+          SelectedFingerprint = $selectedFingerprint
+        }
+      }
+      if ($null -eq (Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codex)) {
+        $activeAppearance = Get-DreamSkinActiveThemeAppearance -ThemeDirectory $themePaths.Active
+        if ($activeAppearance -eq 'none') {
+          # Wallpaper-only themes (the default) never read or write Codex
+          # config.toml: no appearanceTheme pin, no managed keys, no transaction.
           $appearanceTransaction = $null
           $appearanceRecovery = 'not-needed'
-          Write-Warning "Could not sync Codex appearanceTheme to the active theme: $($_.Exception.Message)"
+        } else {
+          # Codex is closed on this path; sync the appearanceTheme pin to the
+          # active theme before launching (config writes race the app while it runs).
+          try {
+            $appearanceTransaction = Install-DreamSkinBaseTheme `
+              -ConfigPath $ConfigPath -BackupPath $BackupPath `
+              -AppearanceTheme $activeAppearance `
+              -PassThruTransaction
+            if ($null -ne $appearanceTransaction) { $appearanceRecovery = 'retained' }
+          } catch {
+            $appearanceTransaction = $null
+            $appearanceRecovery = 'not-needed'
+            Write-Warning "Could not sync Codex appearanceTheme to the active theme: $($_.Exception.Message)"
+          }
         }
+        $startFailureCategory = 'port-unavailable'
+        if (-not (Test-DreamSkinPortAvailable -Port $Port)) {
+          if ($PortExplicit) { throw "Port $Port is already occupied by an unverified listener. Choose another port." }
+          $Port = Select-DreamSkinPort -PreferredPort $Port
+        }
+        $arguments = @('--remote-debugging-address=127.0.0.1', "--remote-debugging-port=$Port")
+        if ($ProfilePathExplicit) {
+          New-Item -ItemType Directory -Force -Path $ProfilePath | Out-Null
+        }
+        $arguments += "--user-data-dir=$ProfilePath"
+        $debugLaunchAttempted = $true
+        $debugLaunchBaselineProcessIds = @(
+          Get-DreamSkinCodexProcesses -Codex $codex | ForEach-Object { [int]$_.ProcessId }
+        )
+        $startFailureCategory = 'cdp-launch-failed'
+        $debugLaunch = Start-DreamSkinCodexForDebugging -Codex $codex -Arguments $arguments `
+          -Port $Port -PreserveProcessIds $debugLaunchBaselineProcessIds
+        $launchedWithCdp = $true
+      if ($debugLaunch.Strategy -eq 'direct-store-executable') {
+        Write-Verbose 'Codex launched directly from the validated Store executable with the CDP endpoint.'
       }
-      $startFailureCategory = 'port-unavailable'
-      if (-not (Test-DreamSkinPortAvailable -Port $Port)) {
-        if ($PortExplicit) { throw "Port $Port is already occupied by an unverified listener. Choose another port." }
-        $Port = Select-DreamSkinPort -PreferredPort $Port
       }
-      $arguments = @('--remote-debugging-address=127.0.0.1', "--remote-debugging-port=$Port")
-      if ($ProfilePathExplicit) {
-        New-Item -ItemType Directory -Force -Path $ProfilePath | Out-Null
-      }
-      $arguments += "--user-data-dir=$ProfilePath"
-      $debugLaunchAttempted = $true
-      $debugLaunchBaselineProcessIds = @(
-        Get-DreamSkinCodexProcesses -Codex $codex | ForEach-Object { [int]$_.ProcessId }
-      )
-      $startFailureCategory = 'cdp-launch-failed'
-      $debugLaunch = Start-DreamSkinCodexForDebugging -Codex $codex -Arguments $arguments `
-        -Port $Port -PreserveProcessIds $debugLaunchBaselineProcessIds
-      $launchedWithCdp = $true
-    if ($debugLaunch.Strategy -eq 'direct-store-executable') {
-      Write-Verbose 'Codex launched directly from the validated Store executable with the CDP endpoint.'
-    }
-    }
 
-    $startFailureCategory = 'cdp-endpoint-unavailable'
-    $deadline = (Get-Date).AddSeconds(45)
-    $cdpIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codex
-    while ($null -eq $cdpIdentity) {
-      $argumentStatus = Get-DreamSkinCodexDebugArgumentStatus `
-        -Processes @(Get-DreamSkinCodexProcesses -Codex $codex) -Port $Port
-      if ($argumentStatus -eq 'protocol-redirected') {
-        throw "Codex $($codex.Version) converted the CDP argument into a codex:// navigation path instead of opening a debugging endpoint."
-      }
-      if ((Get-Date) -ge $deadline) {
-        if ($null -ne $debugLaunch -and $debugLaunch.Strategy -eq 'direct-store-executable') {
-          throw "The validated direct Store executable fallback did not expose a verified loopback CDP endpoint on port $Port within 45 seconds. Codex $($codex.Version) may disable CDP in this production runtime; no protected app files or permissions were changed."
-        }
-        throw "Codex did not expose a verified loopback CDP endpoint on port $Port within 45 seconds."
-      }
-      Start-Sleep -Milliseconds 400
+      $startFailureCategory = 'cdp-endpoint-unavailable'
+      $deadline = (Get-Date).AddSeconds(45)
       $cdpIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codex
-    }
-  } catch {
-    $launchError = $_
-    if ($debugLaunchAttempted) {
-      try {
-        Stop-DreamSkinCodex -Codex $codex `
-          -PreserveProcessIds $debugLaunchBaselineProcessIds -AllowForce
-      } catch {
-        Write-Warning 'Launch rollback could not fully close the failed CDP session.'
+      while ($null -eq $cdpIdentity) {
+        $argumentStatus = Get-DreamSkinCodexDebugArgumentStatus `
+          -Processes @(Get-DreamSkinCodexProcesses -Codex $codex) -Port $Port
+        if ($argumentStatus -eq 'protocol-redirected') {
+          throw "Codex $($codex.Version) converted the CDP argument into a codex:// navigation path instead of opening a debugging endpoint."
+        }
+        if ((Get-Date) -ge $deadline) {
+          if ($null -ne $debugLaunch -and $debugLaunch.Strategy -eq 'direct-store-executable') {
+            throw "The validated direct Store executable fallback did not expose a verified loopback CDP endpoint on port $Port within 45 seconds. Codex $($codex.Version) may disable CDP in this production runtime; no protected app files or permissions were changed."
+          }
+          throw "Codex did not expose a verified loopback CDP endpoint on port $Port within 45 seconds."
+        }
+        Start-Sleep -Milliseconds 400
+        $cdpIdentity = Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codex
       }
-    }
-    $failedLaunchClosed = (Get-DreamSkinCodexProcesses -Codex $codex).Count -eq 0
-    if ($null -ne $appearanceTransaction) {
-      if ($failedLaunchClosed) {
-        $appearanceRecovery = Invoke-DreamSkinStartupAppearanceRecovery `
-          -Transaction $appearanceTransaction -ConfigPath $ConfigPath -BackupPath $BackupPath
-      } else {
-        $appearanceRecovery = 'blocked'
-        Write-Warning 'Startup appearance recovery was blocked because the failed Codex process could not be confirmed closed.'
-      }
-    }
-    if (($closedExistingCodex -or $debugLaunchAttempted) -and $failedLaunchClosed) {
+    } catch {
+      $launchError = $_
       if ($debugLaunchAttempted) {
-        Write-Warning 'Dream Skin launch failed; reopening Codex without a debugging port.'
+        try {
+          Stop-DreamSkinCodex -Codex $codex `
+            -PreserveProcessIds $debugLaunchBaselineProcessIds -AllowForce
+        } catch {
+          Write-Warning 'Launch rollback could not fully close the failed CDP session.'
+        }
       }
-      try { $null = Start-DreamSkinCodex -Codex $codex } catch {
-        Write-Warning 'Launch rollback could not reopen Codex automatically.'
+      $failedLaunchClosed = (Get-DreamSkinCodexProcesses -Codex $codex).Count -eq 0
+      if ($null -ne $appearanceTransaction) {
+        if ($failedLaunchClosed) {
+          $appearanceRecovery = Invoke-DreamSkinStartupAppearanceRecovery `
+            -Transaction $appearanceTransaction -ConfigPath $ConfigPath -BackupPath $BackupPath
+        } else {
+          $appearanceRecovery = 'blocked'
+          Write-Warning 'Startup appearance recovery was blocked because the failed Codex process could not be confirmed closed.'
+        }
       }
+      if (($closedExistingCodex -or $debugLaunchAttempted) -and $failedLaunchClosed) {
+        if ($debugLaunchAttempted) {
+          Write-Warning 'Dream Skin launch failed; reopening Codex without a debugging port.'
+        }
+        try { $null = Start-DreamSkinCodex -Codex $codex } catch {
+          Write-Warning 'Launch rollback could not reopen Codex automatically.'
+        }
+      }
+      throw $launchError
     }
-    throw $launchError
   }
-
   $startFailureCategory = 'state-reconciliation-failed'
   $pauseCleared = $false
   try {
-    $recordedInjectorStopped = Stop-DreamSkinRecordedInjector -State $previousState
-    if (-not $recordedInjectorStopped) {
-      $staleStatePath = Archive-DreamSkinStateFile -Path $StatePath
-      Write-Warning "Archived stale Dream Skin state at $staleStatePath"
+    $reuseWatcher = $PrismWindow -and !$prismBinding.Launched
+    if (!$reuseWatcher) {
+      $recordedInjectorStopped = Stop-DreamSkinRecordedInjector -State $previousState
+      if (-not $recordedInjectorStopped) {
+        $staleStatePath = Archive-DreamSkinStateFile -Path $StatePath
+        Write-Warning "Archived stale Dream Skin state at $staleStatePath"
+      }
     }
     # Keep a paused, already-running watcher paused until all state checks and
     # restart consent have succeeded. A cancelled prompt stays side-effect free.
     Set-DreamSkinPaused -Paused $false -StateRoot $StateRoot | Out-Null
     $pauseCleared = $true
+    if ($reuseWatcher) {
+      # Reapplying is not a restart. Keep the verified watcher and its
+      # recovery record alive even if the new media cannot be rendered.
+      $applied = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
+        $Injector, '--once', '--port', "$Port", '--browser-id', $cdpIdentity.BrowserId,
+        '--theme-dir', $themePaths.Active, '--timeout-ms', '30000') -SeparateStderr
+      if ($applied.ExitCode -ne 0) { throw 'Dream Skin verification failed.' }
+      return
+    }
   } catch {
     if ($launchedWithCdp) {
       $stateRollbackClosed = $false
@@ -568,8 +608,17 @@ try {
     $injectorArgs = @($Injector, '--watch', '--port', "$Port",
       '--browser-id', $cdpIdentity.BrowserId, '--theme-dir', $themePaths.Active,
       '--pause-file', $themePaths.PauseFile)
-    $daemon = Start-DreamSkinDetachedNodeDaemon -NodePath $node.Path -ArgumentList $injectorArgs `
-      -StdoutPath $StdoutPath -StderrPath $StderrPath
+    # Only this workbench's detached watcher can consume its preview channel.
+    # Never add a port, a file to the theme, or a new CDP attachment for drags.
+    $previewId = if ($PrismWindow) { [guid]::NewGuid().ToString('N') }
+    $oldPreviewId = $env:GPT_PRISM_PREVIEW_ID
+    try {
+      $env:GPT_PRISM_PREVIEW_ID = $previewId
+      $daemon = Start-DreamSkinDetachedNodeDaemon -NodePath $node.Path -ArgumentList $injectorArgs `
+        -StdoutPath $StdoutPath -StderrPath $StderrPath
+    } finally {
+      $env:GPT_PRISM_PREVIEW_ID = $oldPreviewId
+    }
     Start-Sleep -Milliseconds 500
     if ($daemon.HasExited) { throw "The injector exited during startup. See $StderrPath" }
 
@@ -595,6 +644,7 @@ try {
       pauseFile = $themePaths.PauseFile
       createdAt = (Get-Date).ToUniversalTime().ToString('o')
     }
+    if ($PrismWindow) { $state | Add-Member -NotePropertyName prismPreviewId -NotePropertyValue $previewId }
     Write-DreamSkinState -Path $StatePath -State $state
 
     $startFailureCategory = 'renderer-verification-failed'
@@ -624,7 +674,9 @@ try {
       }
       if (-not $forceInjectedAfterVerifyFailure) {
         $forceInjectedAfterVerifyFailure = $true
-        try { [void](Invoke-DreamSkinCodexWindowActivation -Codex $codex) } catch {}
+        if (!$PrismWindow) {
+          try { [void](Invoke-DreamSkinCodexWindowActivation -Codex $codex) } catch {}
+        }
         $once = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
           $Injector, '--once', '--port', "$Port",
           '--browser-id', $cdpIdentity.BrowserId, '--theme-dir', $themePaths.Active,
@@ -655,6 +707,12 @@ try {
     }
   } catch {
     $startupError = $_
+    if ($PrismWindow -and $skinLooksRendered -and $daemon -and !$daemon.HasExited) {
+      # The window may already be in use. Preserve the live watcher and its
+      # verified identity for retry/restore, but still report verification failure.
+      if ($pauseWasSet) { Set-DreamSkinPaused -Paused $true -StateRoot $StateRoot | Out-Null }
+      throw $startupError
+    }
     # We own the daemon Process object, so stop it directly: the object is
     # immune to PID reuse, and identity re-validation cannot spuriously
     # refuse.  Slow machines also need more than a moment for teardown; a
@@ -767,28 +825,6 @@ try {
     throw $startupError
   }
 
-  # Package activation and the direct Store fallback can each leave a Codex
-  # window behind, and Electron's single-instance lock is scoped per
-  # --user-data-dir, so the managed CDP profile and the default profile can
-  # both stay open. Keep only the verified CDP tree; close the rest so the
-  # desktop never ends up with two Codex windows.
-  try {
-    $strayCodex = @(Get-DreamSkinCodexProcesses -Codex $codex | Where-Object {
-        ([string]$_.CommandLine) -notmatch "--remote-debugging-port=$Port\b"
-      })
-    foreach ($stray in $strayCodex) {
-      Stop-Process -Id ([int]$stray.ProcessId) -Force -ErrorAction SilentlyContinue
-    }
-    $strayInstances = @($strayCodex | Where-Object {
-        ([string]$_.CommandLine) -notmatch '--type='
-      })
-    if ($strayCodex.Count -gt 0) {
-      Start-Sleep -Milliseconds 800
-      Write-Host "已关闭 $($strayInstances.Count) 个重复的 Codex 实例（$($strayCodex.Count) 个进程），仅保留带皮肤的实例。"
-    }
-  } catch {
-    Write-Warning 'Duplicate Codex windows could not be closed automatically; close the extra window manually.'
-  }
   Write-Host "Codex 动态壁纸已激活，验证回环端口 $Port。"
   if ($ResultToken) {
     Write-DreamSkinStartResult -StateRoot $StateRoot -Token $ResultToken `
@@ -803,6 +839,10 @@ try {
   }
 } catch {
   $startError = $_
+  if ($prismBinding -and $prismBinding.Launched -and !$skinLooksRendered) {
+    try { Close-PrismWallpaperWindow $codex $prismBinding }
+    catch { Write-Warning 'Could not confirm closure of the separate wallpaper window.' }
+  }
   if ($null -ne $themeSelectionTransaction -and $null -ne $operationLock) {
     try {
       if ($appearanceRecovery -in @('blocked', 'conflict-preserved')) {

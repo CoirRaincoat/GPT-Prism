@@ -190,12 +190,10 @@ const outputs = [
     paths: ["windows/assets/dream-skin.css"],
   },
   {
-    content: compileRuntime(sourceRuntime, expandedCss),
-    paths: ["macos/assets/renderer-inject.js", "linux/assets/renderer-inject.js"],
-  },
-  {
-    content: compileRuntime(sourceRuntime, windowsCss),
-    paths: ["windows/assets/renderer-inject.js"],
+    // Share one deduplicated predicate table. The renderer filters it against
+    // the active stylesheet before replacing selectors or observing nodes.
+    content: compileRuntime(sourceRuntime, [expandedCss, windowsCss].join("\n")),
+    paths: ["macos/assets/renderer-inject.js", "windows/assets/renderer-inject.js", "linux/assets/renderer-inject.js"],
   },
   {
     content: sourceThemePackageValidator,

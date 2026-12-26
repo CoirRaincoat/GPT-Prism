@@ -15,6 +15,7 @@ internal static class ScenePreview
   {
     cancellationToken.ThrowIfCancellationRequested();
     var fullScenePath = Path.GetFullPath(scenePath);
+    if (activeStream?.GetLiveFrame(fullScenePath) is { } live) return live;
     if (activeStream?.GetActivePreviewUri(fullScenePath) is { } uri &&
         await ScenePreviewStream.TryCaptureAsync(uri, cancellationToken) is { } activeFrame)
     {
@@ -36,7 +37,10 @@ internal static class ScenePreview
   private static async Task<Bitmap> RenderAsync(
     string stateRoot, string fullScenePath, CancellationToken cancellationToken)
   {
-    var startInfo = SceneStreamHost.CreateViewerStartInfo(stateRoot, fullScenePath);
+    var assets = SceneStreamHost.ValidateScenePath(fullScenePath);
+    var viewer = SceneStreamHost.ResolveViewerPath(stateRoot);
+    if (viewer is null) return BuiltInSceneStream.Capture(fullScenePath, assets, cancellationToken);
+    var startInfo = SceneStreamHost.CreateViewerStartInfo(viewer, assets, fullScenePath);
     var directory = Directory.CreateTempSubdirectory("codex-dream-skin-scene-preview-");
     try
     {

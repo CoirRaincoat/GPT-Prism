@@ -5,11 +5,15 @@ param(
   [switch]$RestoreBaseTheme,
   [switch]$RecoverConfigBackup,
   [switch]$PromptRestart,
+  [switch]$PrismWindow,
   [switch]$ForceRestart,
   [switch]$NoRelaunch
 )
 
 $ErrorActionPreference = 'Stop'
+if ([Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) {
+  [Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
+}
 $PortExplicit = $PSBoundParameters.ContainsKey('Port')
 . (Join-Path $PSScriptRoot 'common-windows.ps1')
 . (Join-Path $PSScriptRoot 'theme-windows.ps1')
@@ -21,6 +25,10 @@ try {
     throw 'Choose either -RestoreBaseTheme or -RecoverConfigBackup, not both.'
   }
   Assert-DreamSkinPort -Port $Port
+  if ($PrismWindow -and ($PortExplicit -or $PromptRestart -or $ForceRestart -or
+      $RestoreBaseTheme -or $RecoverConfigBackup -or $Uninstall -or $NoRelaunch)) {
+    throw 'Incompatible workbench restore options.'
+  }
 
   $StateRoot = Join-Path $env:LOCALAPPDATA 'CodexDreamSkin'
   $language = Resolve-DreamSkinLanguage -StateRoot $StateRoot
@@ -34,6 +42,23 @@ try {
     $config = $configPaths.ConfigPath
   }
   $StatePath = Join-Path $StateRoot 'state.json'
+  if ($PrismWindow) {
+    . (Join-Path $PSScriptRoot 'prism-wallpaper.ps1')
+    Assert-DreamSkinNoReparseComponents -Path $StatePath
+    if (!(Test-Path -LiteralPath $StatePath)) { return }
+    if ((Get-Item -LiteralPath $StatePath).Length -gt 65536) { throw 'Oversized wallpaper state.' }
+    $state = Read-DreamSkinState -Path $StatePath
+    $codex = Get-DreamSkinCodexInstall
+    Initialize-PrismWallpaperWindow
+    $binding = Get-PrismSavedWallpaper $codex $state (Get-DreamSkinNodeRuntime).Path
+    if ($binding) {
+      Close-PrismWallpaperWindow $codex $binding
+      if (!(Stop-DreamSkinRecordedInjector -State $state)) { throw 'Unverified wallpaper watcher.' }
+    }
+    Remove-Item -LiteralPath $StatePath -Force -ErrorAction Stop
+    Set-DreamSkinPaused -Paused $false -StateRoot $StateRoot | Out-Null
+    return
+  }
   $state = Read-DreamSkinState -Path $StatePath
   if (-not $PortExplicit -and $null -ne $state -and $state.port) {
     $Port = [int]$state.port

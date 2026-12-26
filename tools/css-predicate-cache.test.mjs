@@ -65,11 +65,25 @@ test("malformed or nested predicates fail compilation", () => {
 });
 
 test("current expanded platform CSS is supported and executable has predicates are fully replaced", async () => {
-  const css = await fs.readFile(new URL("../macos/assets/dream-skin.css", import.meta.url), "utf8");
-  const manifest = cssPredicateManifest(css);
+  const platforms = ["macos", "windows", "linux"];
+  const readAsset = (platform, file) => fs.readFile(new URL(`../${platform}/assets/${file}`, import.meta.url), "utf8");
+  const renderers = await Promise.all(platforms.map(platform => readAsset(platform, "renderer-inject.js")));
+  assert.equal(new Set(renderers).size, 1, "All platforms must stage the same renderer");
+  const manifest = JSON.parse(renderers[0].match(/const CSS_PREDICATES = (\[.*\])/)[1]);
   assert.ok(manifest.length > 0);
-  let optimized = css;
-  for (const { selector, replacement } of manifest) optimized = optimized.replaceAll(selector, replacement);
-  assert.deepEqual(cssPredicateManifest(optimized), []);
   assert.equal(new Set(manifest.map(({ attribute }) => attribute)).size, manifest.length);
+  const allSelectors = new Set();
+  for (const platform of platforms) {
+    const css = await readAsset(platform, "dream-skin.css");
+    const expected = cssPredicateManifest(css);
+    const active = manifest.filter(item => css.includes(item.selector));
+    assert.deepEqual(new Set(active.map(item => item.selector)), new Set(expected.map(item => item.selector)), platform);
+    let optimized = css;
+    for (const { selector, replacement } of active) {
+      allSelectors.add(selector);
+      optimized = optimized.replaceAll(selector, replacement);
+    }
+    assert.deepEqual(cssPredicateManifest(optimized), [], platform);
+  }
+  assert.equal(allSelectors.size, manifest.length, "Every cached selector must belong to a platform stylesheet");
 });

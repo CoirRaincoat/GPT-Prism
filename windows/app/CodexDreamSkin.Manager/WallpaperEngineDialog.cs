@@ -1,21 +1,13 @@
 namespace CodexDreamSkin.Manager;
 
-internal sealed class WallpaperEngineDialog : Form
+internal sealed class WallpaperEngineDialog : LibraryDialog
 {
-  private static readonly Color Canvas = Color.FromArgb(17, 19, 24);
-  private static readonly Color Surface = Color.FromArgb(25, 28, 35);
-  private static readonly Color SurfaceRaised = Color.FromArgb(34, 38, 47);
-  private static readonly Color SurfaceHover = Color.FromArgb(44, 48, 58);
-  private static readonly Color Accent = Color.FromArgb(225, 105, 131);
-  private static readonly Color AccentHover = Color.FromArgb(240, 124, 149);
-  private static readonly Color TextPrimary = Color.FromArgb(244, 240, 243);
-  private static readonly Color TextMuted = Color.FromArgb(167, 170, 180);
-
   private readonly DreamSkinService _service;
   private readonly CancellationToken _cancellationToken;
   private readonly ListBox _items = new();
-  private readonly Label _statusLabel = new();
-  private readonly ActionButton _importButton = new(ActionGlyph.Add);
+  private readonly DialogStatusLabel _statusLabel = new(TextMuted);
+  private readonly DialogErrorDetails _errorDetails = new() { BackColor = Surface, ForeColor = TextPrimary };
+  private readonly MainForm.DeskButton _importButton = new(ActionGlyph.Add) { Primary = true };
   private bool _busy;
 
   public WallpaperEngineDialog(DreamSkinService service, CancellationToken cancellationToken)
@@ -52,7 +44,7 @@ internal sealed class WallpaperEngineDialog : Form
     {
       Dock = DockStyle.Fill,
       ColumnCount = 1,
-      RowCount = 5,
+      RowCount = 6,
       Padding = new Padding(20),
       BackColor = Canvas,
     };
@@ -60,6 +52,7 @@ internal sealed class WallpaperEngineDialog : Form
     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
     layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+    layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
 
     var heading = new Label
@@ -93,12 +86,9 @@ internal sealed class WallpaperEngineDialog : Form
     _items.SelectedIndexChanged += (_, _) => UpdateActionState();
     layout.Controls.Add(_items, 0, 2);
 
-    _statusLabel.Dock = DockStyle.Fill;
-    _statusLabel.ForeColor = TextMuted;
-    _statusLabel.Text = ManagerLanguage.Text("正在扫描本机 Steam 库…", "Scanning local Steam libraries…");
-    _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-    _statusLabel.AutoEllipsis = true;
+    _statusLabel.Display(ManagerLanguage.Text("正在扫描本机 Steam 库…", "Scanning local Steam libraries…"));
     layout.Controls.Add(_statusLabel, 0, 3);
+    layout.Controls.Add(_errorDetails, 0, 4);
 
     var actions = new FlowLayoutPanel
     {
@@ -108,17 +98,17 @@ internal sealed class WallpaperEngineDialog : Form
       BackColor = Canvas,
       Padding = new Padding(0, 4, 0, 0),
     };
-    var closeButton = new ActionButton(ActionGlyph.Close) { DialogResult = DialogResult.Cancel, Width = 92, Height = 34 };
-    ConfigureButton(closeButton, ManagerLanguage.Text("关闭", "Close"), false);
+    var closeButton = new MainForm.DeskButton(ActionGlyph.Close) { DialogResult = DialogResult.Cancel, Width = 92, Height = 34 };
+    closeButton.Text = ManagerLanguage.Text("关闭", "Close");
     closeButton.AccessibleName = ManagerLanguage.Text("关闭 Wallpaper Engine 本地壁纸窗口", "Close the local Wallpaper Engine wallpapers window");
-    ConfigureButton(_importButton, ManagerLanguage.Text("导入到主页", "Import"), true);
+    _importButton.Text = ManagerLanguage.Text("导入到主页", "Import");
     _importButton.Width = 112;
     _importButton.Height = 34;
     _importButton.AccessibleName = ManagerLanguage.Text("将选中的 Wallpaper Engine 壁纸导入主页", "Import the selected Wallpaper Engine wallpapers into the library");
     _importButton.Click += (_, _) => ImportSelected();
     actions.Controls.Add(closeButton);
     actions.Controls.Add(_importButton);
-    layout.Controls.Add(actions, 0, 4);
+    layout.Controls.Add(actions, 0, 5);
 
     CancelButton = closeButton;
     Controls.Add(layout);
@@ -128,8 +118,8 @@ internal sealed class WallpaperEngineDialog : Form
   private async Task ReloadItemsAsync()
   {
     SetBusy(true);
-    _statusLabel.ForeColor = TextMuted;
-    _statusLabel.Text = ManagerLanguage.Text("正在扫描本机 Steam 库…", "Scanning local Steam libraries…");
+    _errorDetails.Collapse();
+    _statusLabel.Display(ManagerLanguage.Text("正在扫描本机 Steam 库…", "Scanning local Steam libraries…"));
     try
     {
       var items = await _service.ListWallpaperEngineAsync(_cancellationToken);
@@ -150,17 +140,18 @@ internal sealed class WallpaperEngineDialog : Form
       {
         _items.EndUpdate();
       }
-      _statusLabel.Text = items.Count == 0
+      RevealItems(_items);
+      _statusLabel.Display(items.Count == 0
         ? ManagerLanguage.Text("未找到兼容的视频或 Scene 场景。请先在 Wallpaper Engine 中完成订阅和下载。", "Subscribe to and download a video or scene wallpaper in Wallpaper Engine to see it here.")
-        : ManagerLanguage.Text($"找到 {items.Count} 个兼容壁纸；每个 Workshop 项目仅显示一次。", $"Compatible wallpapers: {items.Count}. Each Workshop item appears once.");
+        : ManagerLanguage.Text($"找到 {items.Count} 个兼容壁纸；每个 Workshop 项目仅显示一次。", $"Compatible wallpapers: {items.Count}. Each Workshop item appears once."));
     }
     catch (OperationCanceledException)
     {
-      _statusLabel.Text = ManagerLanguage.Text("扫描已取消。", "Scan cancelled.");
+      _statusLabel.Display(ManagerLanguage.Text("扫描已取消。", "Scan cancelled."));
     }
     catch (Exception exception)
     {
-      ShowError(exception);
+      _errorDetails.ShowError(_statusLabel, ManagerLanguage.Text("无法扫描本地壁纸。", "Could not scan local wallpapers."), exception);
     }
     finally
     {
@@ -180,7 +171,6 @@ internal sealed class WallpaperEngineDialog : Form
     }
     ImportedItems = selected;
     DialogResult = DialogResult.OK;
-    Close();
   }
 
   private void SetBusy(bool busy)
@@ -194,24 +184,5 @@ internal sealed class WallpaperEngineDialog : Form
   private void UpdateActionState()
   {
     _importButton.Enabled = !_busy && _items.SelectedItems.Count > 0;
-  }
-
-  private void ShowError(Exception exception)
-  {
-    _statusLabel.Text = exception.Message;
-    _statusLabel.ForeColor = Color.FromArgb(246, 128, 128);
-    MessageBox.Show(exception.Message, ManagerLanguage.Text("Wallpaper Engine 本地壁纸", "Local Wallpaper Engine wallpapers"), MessageBoxButtons.OK, MessageBoxIcon.Error);
-  }
-
-  private static void ConfigureButton(Button button, string text, bool primary)
-  {
-    button.Text = text;
-    button.FlatStyle = FlatStyle.Flat;
-    button.FlatAppearance.BorderSize = primary ? 0 : 1;
-    button.FlatAppearance.BorderColor = Color.FromArgb(70, 75, 88);
-    button.BackColor = primary ? Accent : SurfaceRaised;
-    button.ForeColor = primary ? Color.White : TextPrimary;
-    button.Cursor = Cursors.Hand;
-    button.FlatAppearance.MouseOverBackColor = primary ? AccentHover : SurfaceHover;
   }
 }

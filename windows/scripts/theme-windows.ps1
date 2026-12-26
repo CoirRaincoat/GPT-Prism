@@ -402,6 +402,42 @@ function Get-DreamSkinThemeMediaOpacity {
   return ConvertTo-DreamSkinMediaOpacity -Value $property.Value
 }
 
+# The preset's id survives a replacement image, while its blank file may
+# be renamed when reapplied. Compare only the small, known placeholder.
+function Test-DreamSkinBlankWallpaper {
+  param([Parameter(Mandatory = $true)][string]$Path)
+  $empty = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\blank.png'
+  Assert-DreamSkinNoReparseComponents -Path $empty
+  Assert-DreamSkinNoReparseComponents -Path $Path
+  $blank = [IO.File]::OpenRead($empty)
+  try {
+    if ($blank.Length -lt 1 -or $blank.Length -gt 4096) { throw 'Invalid blank wallpaper.' }
+    $image = [IO.File]::OpenRead($Path)
+    try {
+      if ($image.Length -ne $blank.Length) { return $false }
+      while ($blank.Position -lt $blank.Length) {
+        if ($image.ReadByte() -ne $blank.ReadByte()) { return $false }
+      }
+      return $true
+    } finally { $image.Dispose() }
+  } finally { $blank.Dispose() }
+}
+
+# Only for a new selection. Refresh and saved-theme paths own their opacity,
+# including deliberately hidden and completely opaque wallpapers.
+function Get-DreamSkinSelectionOpacity {
+  param([AllowNull()]$Current, [switch]$MixDefault)
+  if ($Current -and ($Current.MediaType -cin 'scene','video' -or
+      ($Current.MediaType -ceq 'image' -and !(Test-DreamSkinBlankWallpaper -Path $Current.ImagePath)))) {
+    $opacity = Get-DreamSkinThemeMediaOpacity -Theme $Current.Theme
+    if (($opacity -gt 0 -and $opacity -lt 1) -or (!$MixDefault -and $Current.MediaType -ceq 'scene')) {
+      return $opacity
+    }
+  }
+  if ($MixDefault) { return [double]0.54 }
+  return [double]1
+}
+
 function ConvertTo-DreamSkinWallpaperFraming {
   param([AllowNull()][object]$Value)
   if ($null -eq $Value -or $Value.mode -isnot [string] -or $Value.mode -cnotin @('cover', 'contain')) { return $null }
@@ -1374,7 +1410,8 @@ function Set-DreamSkinActiveWallpaperEngineTheme {
     [string]$Name,
     [string]$FramingIdentity,
     [AllowNull()][object]$WallpaperFraming,
-    [string]$StateRoot = (Join-Path $env:LOCALAPPDATA 'CodexDreamSkin')
+    [string]$StateRoot = (Join-Path $env:LOCALAPPDATA 'CodexDreamSkin'),
+    [switch]$MixDefault
   )
   if ($MediaPath) {
     $reference = Get-DreamSkinWallpaperEngineReferenceFromMediaPath -MediaPath $MediaPath
@@ -1392,8 +1429,9 @@ function Set-DreamSkinActiveWallpaperEngineTheme {
   $paths = Get-DreamSkinThemePaths -StateRoot $StateRoot
   Ensure-DreamSkinManagedDirectory -Path $paths.Root -Root $paths.Root
   Ensure-DreamSkinManagedDirectory -Path $paths.Active -Root $paths.Root
-  $oldImage = $null
-  try { $oldImage = (Read-DreamSkinTheme -ThemeDirectory $paths.Active).ImagePath } catch {}
+  $current = $null
+  try { $current = Read-DreamSkinTheme -ThemeDirectory $paths.Active } catch {}
+  $oldImage = $current.ImagePath
   if ($null -eq $Theme) {
     $Theme = [pscustomobject]@{
       schemaVersion = 1
@@ -1430,7 +1468,8 @@ function Set-DreamSkinActiveWallpaperEngineTheme {
   $media = [pscustomobject]@{
     type = 'video'
     playbackRate = if ($Theme.media -and $Theme.media.playbackRate) { [double]$Theme.media.playbackRate } else { 1 }
-    opacity = Get-DreamSkinThemeMediaOpacity -Theme $Theme
+    opacity = if ($MixDefault) { Get-DreamSkinSelectionOpacity -Current $current -MixDefault }
+      else { Get-DreamSkinThemeMediaOpacity -Theme $Theme }
     source = 'wallpaper-engine-local'
     workshopId = $reference.WorkshopId
     workshopRoot = $reference.WorkshopRoot
@@ -1519,7 +1558,8 @@ function Set-DreamSkinActiveSceneStreamTheme {
     [string]$SafeCssPath,
     [string]$FramingIdentity,
     [AllowNull()][object]$WallpaperFraming,
-    [string]$StateRoot = (Join-Path $env:LOCALAPPDATA 'CodexDreamSkin')
+    [string]$StateRoot = (Join-Path $env:LOCALAPPDATA 'CodexDreamSkin'),
+    [switch]$MixDefault
   )
   if (-not (Test-DreamSkinLoopbackStreamUrl -Url $StreamUrl)) {
     throw 'Scene stream URL must be a tokenized loopback HTTP endpoint.'
@@ -1556,13 +1596,9 @@ function Set-DreamSkinActiveSceneStreamTheme {
       palette = [pscustomobject]@{}
       media = [pscustomobject]@{ playbackRate = 1 }
     }
-    $opacity = 1
-    try {
-      $current = Read-DreamSkinTheme -ThemeDirectory $paths.Active -SkipImageMetadata
-      if ($current.MediaType -ceq 'scene') {
-        $opacity = Get-DreamSkinThemeMediaOpacity -Theme $current.Theme
-      }
-    } catch {}
+    $current = $null
+    try { $current = Read-DreamSkinTheme -ThemeDirectory $paths.Active -SkipImageMetadata } catch {}
+    $opacity = Get-DreamSkinSelectionOpacity -Current $current -MixDefault:$MixDefault
   }
   $theme.media = [pscustomobject]@{
     type = 'scene'
@@ -1625,7 +1661,8 @@ function Set-DreamSkinActiveTheme {
     [string]$FramingIdentity,
     [AllowNull()][object]$WallpaperFraming,
     [switch]$KeepThemeFraming,
-    [string]$StateRoot = (Join-Path $env:LOCALAPPDATA 'CodexDreamSkin')
+    [string]$StateRoot = (Join-Path $env:LOCALAPPDATA 'CodexDreamSkin'),
+    [switch]$MixDefault
   )
   $paths = Get-DreamSkinThemePaths -StateRoot $StateRoot
   Ensure-DreamSkinManagedDirectory -Path $paths.Root -Root $paths.Root
@@ -1639,8 +1676,9 @@ function Set-DreamSkinActiveTheme {
     throw 'An active Scene requires a preview and a fresh loopback H.264 stream.'
   }
   $extension = [System.IO.Path]::GetExtension($source).ToLowerInvariant()
-  $oldImage = $null
-  try { $oldImage = (Read-DreamSkinTheme -ThemeDirectory $paths.Active).ImagePath } catch {}
+  $current = $null
+  try { $current = Read-DreamSkinTheme -ThemeDirectory $paths.Active } catch {}
+  $oldImage = $current.ImagePath
   if ($null -eq $Theme) {
     $Theme = [pscustomobject]@{
       schemaVersion = 1
@@ -1683,11 +1721,12 @@ function Set-DreamSkinActiveTheme {
     $Theme | Add-Member -NotePropertyName image -NotePropertyValue $imageName -Force
     # Keep the lean community contract intact for themes that never carried a
     # media object; dynamic (video) themes and existing media contracts keep one.
-    if (-not $SceneStream -and ($null -ne $Theme.media -or $mediaType -ceq 'video')) {
+    if (-not $SceneStream -and ($MixDefault -or $null -ne $Theme.media -or $mediaType -ceq 'video')) {
       $Theme | Add-Member -NotePropertyName media -NotePropertyValue `
         ([pscustomobject]@{ type = $mediaType; playbackRate = if ($Theme.media -and $Theme.media.playbackRate) {
           [double]$Theme.media.playbackRate
-        } else { 1 }; opacity = Get-DreamSkinThemeMediaOpacity -Theme $Theme }) -Force
+        } else { 1 }; opacity = if ($MixDefault) { Get-DreamSkinSelectionOpacity -Current $current -MixDefault }
+          else { Get-DreamSkinThemeMediaOpacity -Theme $Theme } }) -Force
     }
     if ($Name) { $Theme | Add-Member -NotePropertyName name -NotePropertyValue $Name -Force }
     $Theme = Normalize-DreamSkinThemeContract -Theme $Theme
@@ -1728,10 +1767,15 @@ function Set-DreamSkinActiveThemeMediaOpacity {
   $normalized = ConvertTo-DreamSkinMediaOpacity -Value $Opacity
   $paths = Get-DreamSkinThemePaths -StateRoot $StateRoot
   $active = Read-DreamSkinTheme -ThemeDirectory $paths.Active -SkipImageMetadata
+  # A drag that returns to the saved position must not invalidate the live
+  # renderer. Re-adding an existing property also changes its JSON position.
+  if ((Get-DreamSkinThemeMediaOpacity -Theme $active.Theme) -eq $normalized) { return $active }
   $theme = $active.Theme | ConvertTo-Json -Depth 8 | ConvertFrom-Json
   if ($null -eq $theme.media) {
     $theme | Add-Member -NotePropertyName media -NotePropertyValue `
       ([pscustomobject]@{ type = $active.MediaType; playbackRate = 1; opacity = $normalized }) -Force
+  } elseif ($theme.media.PSObject.Properties['opacity']) {
+    $theme.media.opacity = $normalized
   } else {
     $theme.media | Add-Member -NotePropertyName opacity -NotePropertyValue $normalized -Force
   }

@@ -151,8 +151,12 @@ finally
 
 CoverTests.Run(CreateDirectoryLink);
 LayoutTests.Run();
+PageMaterialTests.Run();
 SceneStreamResolutionTests.Run();
 ScenePreviewTests.Run();
+await ScenePipelineTests.RunAsync(Check);
+await GlassControllerTests.RunAsync(CreateDirectoryLink);
+await ConnectionTests.RunAsync();
 
 static IReadOnlyList<WallpaperItem> Resolve(
   List<WallpaperEngineReference> imports, out bool changed, string? search = null) =>

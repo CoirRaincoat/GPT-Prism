@@ -9,7 +9,10 @@ namespace CodexDreamSkin.Manager;
 
 internal sealed class SceneStreamHost : IDisposable
 {
-  private static readonly HttpClient StreamProbeClient = new();
+  private static readonly HttpClient StreamProbeClient = new(new HttpClientHandler {
+    UseProxy = false, AllowAutoRedirect = false
+  });
+  private BuiltInSceneStream? _native;
   private readonly string _stateRoot;
   private Process? _process;
   private string? _streamFile;
@@ -28,9 +31,26 @@ internal sealed class SceneStreamHost : IDisposable
     cancellationToken.ThrowIfCancellationRequested();
 
     var fullScenePath = Path.GetFullPath(scenePath);
-    var startInfo = CreateViewerStartInfo(_stateRoot, fullScenePath);
+    var assets = ValidateScenePath(fullScenePath);
+    var viewer = ResolveViewerPath(_stateRoot);
+    if (viewer is null)
+    {
+      var stream = await BuiltInSceneStream.StartAsync(fullScenePath, assets, cancellationToken);
+      if (_disposed || cancellationToken.IsCancellationRequested)
+      {
+        stream.Dispose();
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new ObjectDisposedException(nameof(SceneStreamHost));
+      }
+      _native = stream;
+      _activePreview = (fullScenePath, stream.Uri);
+      return stream.Uri.AbsoluteUri;
+    }
+    var startInfo = CreateViewerStartInfo(viewer, assets, fullScenePath);
     var streamDirectory = Path.Combine(_stateRoot, "scene-stream");
+    RuntimeProvisioner.RejectRedirection(streamDirectory);
     Directory.CreateDirectory(streamDirectory);
+    RuntimeProvisioner.RejectRedirection(streamDirectory);
     CleanupStaleStreamFiles(streamDirectory);
     _streamFile = Path.Combine(streamDirectory, $"{Guid.NewGuid():N}.mp4");
     var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
@@ -72,7 +92,8 @@ internal sealed class SceneStreamHost : IDisposable
           !Uri.TryCreate(streamUrl, UriKind.Absolute, out var uri) ||
           uri.Scheme != Uri.UriSchemeHttp ||
           !uri.Host.Equals("127.0.0.1", StringComparison.Ordinal) ||
-          uri.Port < 1 ||
+          uri.Port < 1 || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+          streamUrl != uri.AbsoluteUri ||
           !uri.AbsolutePath.Equals($"/{token}/stream.mp4", StringComparison.Ordinal))
       {
         if (process.HasExited)
@@ -103,8 +124,16 @@ internal sealed class SceneStreamHost : IDisposable
     _activePreview is { } preview && preview.ScenePath.Equals(scenePath, StringComparison.OrdinalIgnoreCase)
       ? preview.Uri : null;
 
-  internal static ProcessStartInfo CreateViewerStartInfo(string stateRoot, string fullScenePath)
+  // Only a server owned by this manager can authorize a glass overlay.
+  // The optional external viewer runs in a different process.
+  internal Uri? OwnedStream => _native?.Uri;
+
+  internal Bitmap? GetLiveFrame(string scenePath) =>
+    GetActivePreviewUri(scenePath) is null ? null : _native?.Preview();
+
+  internal static string ValidateScenePath(string fullScenePath)
   {
+    RuntimeProvisioner.RejectRedirection(fullScenePath);
     if (!File.Exists(fullScenePath) ||
         !Path.GetFileName(fullScenePath).Equals("scene.pkg", StringComparison.OrdinalIgnoreCase))
     {
@@ -114,9 +143,10 @@ internal sealed class SceneStreamHost : IDisposable
       ?? throw new InvalidOperationException(ManagerLanguage.Text("Wallpaper Engine 场景目录无效。", "The Wallpaper Engine scene directory is invalid."));
     var workshopRoot = Directory.GetParent(projectDirectory)?.FullName
       ?? throw new InvalidOperationException(ManagerLanguage.Text("Wallpaper Engine Workshop 目录无效。", "The Wallpaper Engine Workshop directory is invalid."));
-    if (!Path.GetFileName(projectDirectory).All(char.IsDigit) ||
+    if (Path.GetFileName(projectDirectory).Length is < 1 or > 20 ||
+        !Path.GetFileName(projectDirectory).All(char.IsAsciiDigit) ||
         !workshopRoot.EndsWith(
-          Path.Combine("steamapps", "workshop", "content", "431960"),
+          Path.DirectorySeparatorChar + Path.Combine("steamapps", "workshop", "content", "431960"),
           StringComparison.OrdinalIgnoreCase))
     {
       throw new InvalidOperationException(ManagerLanguage.Text("场景文件不在受支持的 Wallpaper Engine Workshop 目录中。", "The scene file is outside a supported Wallpaper Engine Workshop directory."));
@@ -130,15 +160,21 @@ internal sealed class SceneStreamHost : IDisposable
     var assetsPath = string.IsNullOrWhiteSpace(steamApps)
       ? null
       : Path.Combine(steamApps, "common", "wallpaper_engine", "assets");
+    if (assetsPath is not null) RuntimeProvisioner.RejectRedirection(assetsPath);
     if (string.IsNullOrWhiteSpace(assetsPath) || !Directory.Exists(assetsPath) ||
         !Directory.EnumerateDirectories(assetsPath).Any())
     {
       throw new InvalidOperationException(ManagerLanguage.Text("未找到 Wallpaper Engine assets 目录，请确认 Wallpaper Engine 已安装。", "The Wallpaper Engine assets directory could not be found. Check that Wallpaper Engine is installed."));
     }
 
+    return assetsPath;
+  }
+
+  internal static ProcessStartInfo CreateViewerStartInfo(string viewer, string assetsPath, string fullScenePath)
+  {
     var startInfo = new ProcessStartInfo
     {
-      FileName = ResolveViewerPath(stateRoot),
+      FileName = viewer,
       UseShellExecute = false,
       CreateNoWindow = true,
       RedirectStandardInput = true,
@@ -162,6 +198,7 @@ internal sealed class SceneStreamHost : IDisposable
   public async Task StopAsync()
   {
     _activePreview = null;
+    if (Interlocked.Exchange(ref _native, null) is { } stream) await stream.StopAsync();
     var process = _process;
     if (process is not null)
     {
@@ -218,6 +255,7 @@ internal sealed class SceneStreamHost : IDisposable
     }
     _disposed = true;
     _activePreview = null;
+    Interlocked.Exchange(ref _native, null)?.Dispose();
     DisposeProcessImmediately();
   }
 
@@ -294,7 +332,7 @@ internal sealed class SceneStreamHost : IDisposable
     }
   }
 
-  private static string ResolveViewerPath(string stateRoot)
+  internal static string? ResolveViewerPath(string stateRoot)
   {
     var configured = Environment.GetEnvironmentVariable("CODEX_DREAM_SKIN_SCENE_VIEWER");
     var stateViewerDirectory = Path.Combine(stateRoot, "scene-runtime");
@@ -306,12 +344,10 @@ internal sealed class SceneStreamHost : IDisposable
     };
     var viewerPath = candidates.FirstOrDefault(path =>
       path is not null && !string.IsNullOrWhiteSpace(path) && File.Exists(Path.GetFullPath(path)));
-    return viewerPath is null
-      ? throw new InvalidOperationException(
-        ManagerLanguage.Text(
-          $"未安装场景渲染侧车。请将 SceneViewer.exe 放到 {stateViewerDirectory}。",
-          $"The scene renderer is missing. Place SceneViewer.exe in {stateViewerDirectory}."))
-      : Path.GetFullPath(viewerPath);
+    if (viewerPath is null) return null;
+    var path = Path.GetFullPath(viewerPath);
+    RuntimeProvisioner.RejectRedirection(path);
+    return path;
   }
 
   private static async Task DrainAsync(TextReader reader)
@@ -368,7 +404,9 @@ internal sealed class SceneStreamHost : IDisposable
     {
       try
       {
-        if (File.GetLastWriteTimeUtc(path) < cutoff)
+        if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _) &&
+            (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
+            File.GetLastWriteTimeUtc(path) < cutoff)
         {
           File.Delete(path);
         }
