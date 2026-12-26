@@ -2,9 +2,11 @@ name: CI
 
 on:
   push:
-    # Keep the long-lived Windows preview testable between pull requests.
-    branches: [main, feat/native-glass]
-  # Also test the merge result for every PR, including stacked branches.
+    branches: [main]
+  # Deliberately unfiltered by base branch. With `branches: [main]` a pull
+  # request stacked on another branch ran no checks at all, so a change split
+  # out for separate review also lost its tests and its installer artifact —
+  # which is the one thing a reporter needs in order to verify it.
   pull_request:
   workflow_dispatch:
 
