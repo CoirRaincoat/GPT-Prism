@@ -4,12 +4,12 @@
   <strong>中文</strong> · <a href="./README.en.md">English</a>
 </p>
 
-本页对应 `feat/native-glass` 开发分支。工作台通过本机回环 CDP 加载外观，在 Windows 11 上可使用系统 Acrylic。官方应用、签名和安装目录保持原样。上游的安装包和便携 EXE 不包含本分支的改动。
+GPT-Prism 当前处于开发预览阶段，目标版本为 v0.1.0，尚未发布独立安装包。工作台通过本机回环 CDP 加载外观，在 Windows 11 上可使用系统 Acrylic。官方应用、签名和安装目录保持原样。上游的安装包和便携 EXE 不包含 GPT-Prism 的改动。
 
 ## 构建与启动
 
 1. 准备 Windows x64、Git、Node.js 22 或更高版本和 .NET 8 SDK。为当前用户安装并启动一次 Microsoft Store 客户端（`OpenAI.Codex` 包中的 `app\ChatGPT.exe`）。
-2. 按[项目首页的构建步骤](../README.md#从源码构建-windows-管理器)获取开发分支。在仓库根目录运行 `.\windows\app\build-manager.ps1`。默认执行 Windows 回归测试并对生成的程序进行自检。
+2. 按[项目首页的构建步骤](../README.md#从源码构建-windows-管理器)获取默认分支 `main` 的源码。在仓库根目录运行 `.\windows\app\build-manager.ps1`。默认执行 Windows 回归测试并对生成的程序进行自检。
 3. 运行 `windows\dist\CodexDreamSkinManager.exe`。工作台内置壁纸运行时。要使用原生毛玻璃，请在 Windows 11 设置中开启透明效果。
 
 ## 工作台功能

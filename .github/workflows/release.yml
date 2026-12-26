@@ -60,12 +60,13 @@ jobs:
           windows_version="$(tr -d '[:space:]' < windows/VERSION)"
           linux_version="$(tr -d '[:space:]' < linux/VERSION)"
           package_version="$(node -p "JSON.parse(require('fs').readFileSync('macos/package.json', 'utf8')).version")"
+          manager_version="$(sed -n 's|^[[:space:]]*<Version>\([^<]*\)</Version>[[:space:]]*$|\1|p' windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj)"
           common_version="$(sed -n 's/^SKIN_VERSION=\"\([^\"]*\)\"$/\1/p' macos/scripts/common-macos.sh)"
           macos_injector_version="$(sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p' macos/scripts/injector.mjs)"
           windows_injector_version="$(sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p' windows/scripts/injector.mjs)"
           linux_common_version="$(sed -n 's/^SKIN_VERSION=\"\([^\"]*\)\"$/\1/p' linux/scripts/common-linux.sh)"
           linux_injector_version="$(sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p' linux/scripts/injector.mjs)"
-          for value in "$version" "$windows_version" "$linux_version" "$package_version" \
+          for value in "$version" "$windows_version" "$linux_version" "$package_version" "$manager_version" \
             "$common_version" "$macos_injector_version" "$windows_injector_version" \
             "$linux_common_version" "$linux_injector_version"; do
             [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
@@ -74,125 +75,94 @@ jobs:
             }
           done
           if [[ "$windows_version" != "$version" || "$linux_version" != "$version" ||
-                "$package_version" != "$version" || "$common_version" != "$version" ||
+                "$package_version" != "$version" || "$manager_version" != "$version" || "$common_version" != "$version" ||
                 "$macos_injector_version" != "$version" || "$windows_injector_version" != "$version" ||
                 "$linux_common_version" != "$version" || "$linux_injector_version" != "$version" ]]; then
-            echo "The nine release version sources do not match." >&2
+            echo "The release version sources do not match." >&2
             exit 1
           fi
 
           tag="v$version"
           release_sha="$event_sha"
-          should_release="true"
-          version_unchanged="false"
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] || {
-              echo "A main push without a predecessor cannot publish." >&2
-              exit 1
-            }
-            previous_version="$(git show "$BEFORE_SHA:macos/VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
-            if [[ "$previous_version" == "$version" ]]; then
-              version_unchanged="true"
-            else
-              [[ "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-                echo "Previous main version is invalid: $previous_version" >&2
-                exit 1
-              }
-              CURRENT_VERSION="$version" PREVIOUS_VERSION="$previous_version" node <<'NODE'
-          const current = process.env.CURRENT_VERSION.split(".").map(Number);
-          const previous = process.env.PREVIOUS_VERSION.split(".").map(Number);
-          const comparison = current[0] - previous[0] || current[1] - previous[1] || current[2] - previous[2];
-          if (comparison <= 0) {
-            console.error("Release version must increase.");
-            process.exit(1);
+          # A push can start a release only when this exact main update bumped
+          # the version. A missing release in a fork is not a version bump.
+          finish() {
+            {
+              echo "version=$version"
+              echo "tag=$tag"
+              echo "release_sha=$release_sha"
+              echo "should_release=$1"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          require_increase() {
+            CURRENT_VERSION="$version" PREVIOUS_VERSION="$1" node <<'NODE'
+          const parse = value => {
+            if (!/^\d+\.\d+\.\d+$/.test(value)) throw new Error("Invalid release version");
+            return value.split(".").map(BigInt);
+          };
+          const current = parse(process.env.CURRENT_VERSION);
+          const previous = parse(process.env.PREVIOUS_VERSION);
+          const index = current.findIndex((part, i) => part !== previous[i]);
+          if (index === -1 || current[index] < previous[index]) {
+            throw new Error("Release version must increase.");
           }
           NODE
+          }
+
+          case "$EVENT_NAME" in
+            push)
+              [[ "$GITHUB_REF" == refs/heads/main && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+                git merge-base --is-ancestor "$BEFORE_SHA" "$event_sha" || {
+                  echo "A main push needs a verified predecessor." >&2
+                  exit 1
+                }
+              previous_version="$(git show "$BEFORE_SHA:macos/VERSION" | tr -d '[:space:]')"
+              if [[ "$previous_version" == "$version" ]]; then
+                echo "Version unchanged. Skipping release."
+                finish false
+              fi
+              require_increase "$previous_version"
+              ;;
+            workflow_dispatch)
+              [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$tag" ]] || exit 1
+              git merge-base --is-ancestor "$event_sha" refs/remotes/origin/main || {
+                echo "Only a tagged commit from main can be retried." >&2
+                exit 1
+              }
+              ;;
+            *) exit 1 ;;
+          esac
+
+          # Release tags are lightweight. Equality with the checked-out SHA also
+          # binds the tag to every version source checked above.
+          tag_sha="$(git ls-remote --refs origin "refs/tags/$tag" | awk 'NR == 1 {print $1}')"
+          if [[ -n "$tag_sha" ]]; then
+            [[ "$tag_sha" == "$release_sha" ]] || {
+              echo "Existing $tag does not point at the event commit." >&2
+              exit 1
+            }
+          elif [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            echo "Manual retries require an existing tag on this exact commit." >&2
+            exit 1
+          else
+            previous_tag="$(git tag --list 'v[0-9]*' --sort=-version:refname | sed -n '1p')"
+            if [[ -n "$previous_tag" ]]; then
+              require_increase "${previous_tag#v}"
             fi
           fi
 
-          release_state=""
-          if release_json="$(gh release view "$tag" --json isDraft 2>/dev/null)"; then
-            release_state="$(jq -r '.isDraft | if . then "draft" else "published" end' <<<"$release_json")"
-          fi
-          tag_sha="$(git ls-remote origin "refs/tags/$tag" | awk 'NR == 1 { print $1 }')"
-          if [[ -n "$tag_sha" ]]; then
-            tag_commit="$(git rev-parse "$tag_sha^{commit}" 2>/dev/null || true)"
-            [[ -n "$tag_commit" ]] || {
-              echo "Existing $tag is not a commit-backed tag." >&2
-              exit 1
-            }
-            if [[ "$release_state" == "published" &&
-                  ( "$EVENT_NAME" == "workflow_dispatch" || "$version_unchanged" == "true" ) ]]; then
-              # v1.5.18 predates Linux packaging and is already public. A
-              # normal unchanged push is a no-op; do not require files that
-              # did not exist in that historical tag.
-              echo "Public $tag predates the current release payload; skipping legacy tag parity checks."
-            else
-            tagged_macos="$(git show "$tag_commit:macos/VERSION" | tr -d '[:space:]')"
-            tagged_windows="$(git show "$tag_commit:windows/VERSION" | tr -d '[:space:]')"
-            tagged_linux="$(git show "$tag_commit:linux/VERSION" | tr -d '[:space:]')"
-            tagged_package="$(git show "$tag_commit:macos/package.json" | node -e 'let s=""; process.stdin.on("data", (chunk) => s += chunk); process.stdin.on("end", () => process.stdout.write(JSON.parse(s).version));')"
-            tagged_common="$(git show "$tag_commit:macos/scripts/common-macos.sh" | sed -n 's/^SKIN_VERSION=\"\([^\"]*\)\"$/\1/p')"
-            tagged_macos_injector="$(git show "$tag_commit:macos/scripts/injector.mjs" | sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p')"
-            tagged_windows_injector="$(git show "$tag_commit:windows/scripts/injector.mjs" | sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p')"
-            tagged_linux_common="$(git show "$tag_commit:linux/scripts/common-linux.sh" | sed -n 's/^SKIN_VERSION=\"\([^\"]*\)\"$/\1/p')"
-            tagged_linux_injector="$(git show "$tag_commit:linux/scripts/injector.mjs" | sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p')"
-            [[ "$tagged_macos" == "$version" && "$tagged_windows" == "$version" &&
-               "$tagged_linux" == "$version" && "$tagged_package" == "$version" &&
-               "$tagged_common" == "$version" && "$tagged_macos_injector" == "$version" &&
-               "$tagged_windows_injector" == "$version" && "$tagged_linux_common" == "$version" &&
-               "$tagged_linux_injector" == "$version" ]] || {
-              echo "Existing $tag does not contain a consistent $version payload." >&2
-              exit 1
-            }
-            fi
-          fi
-          if [[ "$release_state" == "published" ]]; then
-            if [[ "$EVENT_NAME" == "workflow_dispatch" || "$version_unchanged" == "true" ]]; then
-              [[ -n "$tag_sha" ]] || {
-                echo "Published $tag has no corresponding remote tag." >&2
-                exit 1
-              }
-              should_release="false"
-              echo "Public $tag already exists; skipping duplicate publication."
-            else
-              [[ "$tag_commit" == "$release_sha" ]] || {
-                echo "Published $tag does not point at $release_sha." >&2
-                exit 1
-              }
-            fi
-            should_release="false"
-          elif [[ -n "$tag_sha" ]]; then
-            if [[ "$version_unchanged" == "true" ]]; then
-              release_sha="$tag_commit"
-              echo "Resuming incomplete $tag from its existing tagged commit."
-            else
-              [[ "$tag_commit" == "$release_sha" ]] || {
-                echo "Existing $tag points at $tag_sha, not $release_sha." >&2
-                exit 1
-              }
-            fi
-          elif [[ "$should_release" == "true" ]]; then
-            previous_tag="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1 || true)"
-            if [[ -n "$previous_tag" ]]; then
-              previous_version="${previous_tag#v}"
-              CURRENT_VERSION="$version" PREVIOUS_VERSION="$previous_version" node <<'NODE'
-          const current = process.env.CURRENT_VERSION.split(".").map(Number);
-          const previous = process.env.PREVIOUS_VERSION.split(".").map(Number);
-          const comparison = current[0] - previous[0] || current[1] - previous[1] || current[2] - previous[2];
-          if (comparison <= 0) {
-            console.error("Release version is not newer than the latest tag.");
-            process.exit(1);
-          }
-          NODE
-            fi
-          fi
-          {
-            echo "version=$version"
-            echo "tag=$tag"
-            echo "release_sha=$release_sha"
-            echo "should_release=$should_release"
-          } >> "$GITHUB_OUTPUT"
+          # A failed API lookup must not be mistaken for a missing release.
+          draft="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\") | .draft")"
+          case "$draft" in
+            false) echo "Public $tag already exists. Skipping publication."; finish false ;;
+            true) [[ -n "$tag_sha" ]] || exit 1 ;;
+            "") ;;
+            *) exit 1 ;;
+          esac
+          finish true
 
   regressions:
     name: Portable release regressions
@@ -327,6 +297,10 @@ jobs:
               exit 1
             }
             exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Refusing to recreate a missing tag during a retry." >&2
+            exit 1
           fi
           created="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
             -f "ref=refs/tags/$TAG" -f "sha=$RELEASE_SHA" --jq '.object.sha')"

@@ -4,12 +4,12 @@
   <a href="./README.md">中文</a> · <strong>English</strong>
 </p>
 
-This guide covers the `feat/native-glass` development branch. The manager applies styles over a local CDP connection and supports system Acrylic on Windows 11. The official app, its signature and its installation files stay intact. Upstream installers and portable binaries do not include the changes on this branch.
+This development preview targets GPT-Prism v0.1.0. No standalone installer is available yet. The manager applies styles over a local CDP connection and supports system Acrylic on Windows 11. The official app, its signature and its installation files stay intact. Upstream installers and portable binaries do not include GPT-Prism’s changes.
 
 ## Build and launch
 
 1. On Windows x64, install Git, Node.js 22 or later and the .NET 8 SDK. Install and launch the Microsoft Store client once for the current user (`app\ChatGPT.exe` in the `OpenAI.Codex` package).
-2. Follow the [branch and build instructions](../README.en.md#build-the-windows-manager) and run `.\windows\app\build-manager.ps1` from the repository root. The default build runs the Windows regression suite and a self-test of the executable.
+2. Follow the [build instructions](../README.en.md#build-the-windows-manager) to clone `main`, the default branch. Run `.\windows\app\build-manager.ps1` from the repository root. The default build runs the Windows regression suite and a self-test of the executable.
 3. Launch `windows\dist\CodexDreamSkinManager.exe`. It includes the wallpaper runtime. For Native Glass, enable transparency effects in Windows 11.
 
 ## Manager features

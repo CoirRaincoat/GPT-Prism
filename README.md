@@ -7,7 +7,7 @@
 **GPT-Prism** 让你为 ChatGPT 和 Codex 桌面端的对话窗口换背景，同时保留原有配色、字体和字号。在 Windows 上，你可以单独开启原生毛玻璃，也可以叠加图片、静音视频或 Wallpaper Engine 场景。
 
 > [!NOTE]
-> **v0.1.0 开发预览** · 当前功能在 [`feat/native-glass` 分支](https://github.com/CoirRaincoat/GPT-Prism/tree/feat/native-glass)，请[从源码构建](#从源码构建-windows-管理器)。GPT-Prism 尚未发布独立安装包。Windows 工作台面向已注册的 Microsoft Store 客户端（包名 `OpenAI.Codex`，主程序 `ChatGPT.exe`）。
+> **开发预览 · 目标版本 v0.1.0**　GPT-Prism 尚未发布独立安装包。请[从默认分支 `main` 构建 Windows 工作台](#从源码构建-windows-管理器)。Windows 工作台面向已注册的 Microsoft Store 客户端（包名 `OpenAI.Codex`，主程序 `ChatGPT.exe`）。
 
 ## 选择背景
 
@@ -49,7 +49,7 @@
 准备 Windows x64、Git、Node.js 22 或更高版本及 .NET 8 SDK。在 PowerShell 中运行以下命令。
 
 ```powershell
-git clone --branch feat/native-glass https://github.com/CoirRaincoat/GPT-Prism.git
+git clone https://github.com/CoirRaincoat/GPT-Prism.git
 Set-Location GPT-Prism
 .\windows\app\build-manager.ps1
 ```

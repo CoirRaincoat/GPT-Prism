@@ -7,7 +7,7 @@
 **GPT-Prism** changes the background of your ChatGPT and Codex desktop conversations while keeping the app’s colors, fonts and text sizes. On Windows you can use native Acrylic on its own or combine it with a picture, a muted video or a Wallpaper Engine scene.
 
 > [!NOTE]
-> **v0.1.0 development preview** · [Build the Windows manager](#build-the-windows-manager) from the [`feat/native-glass` branch](https://github.com/CoirRaincoat/GPT-Prism/tree/feat/native-glass). GPT-Prism has no standalone installer yet. The Windows manager targets the registered Microsoft Store app with package name `OpenAI.Codex` and main executable `ChatGPT.exe`.
+> **Development preview · Target version v0.1.0**  GPT-Prism has no standalone installer yet. [Build the Windows manager](#build-the-windows-manager) from the default branch, `main`. The Windows manager targets the registered Microsoft Store app with package name `OpenAI.Codex` and main executable `ChatGPT.exe`.
 
 ## Choose a background
 
@@ -49,7 +49,7 @@ Enable transparency effects in Windows 11 and launch the manager. Native Glass w
 On Windows x64, install Git, Node.js 22 or later, and the .NET 8 SDK. Run these commands in PowerShell.
 
 ```powershell
-git clone --branch feat/native-glass https://github.com/CoirRaincoat/GPT-Prism.git
+git clone https://github.com/CoirRaincoat/GPT-Prism.git
 Set-Location GPT-Prism
 .\windows\app\build-manager.ps1
 ```
